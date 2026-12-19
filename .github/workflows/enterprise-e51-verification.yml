@@ -51,6 +51,8 @@ jobs:
           npm run build -w @mn/contracts
           npm run build -w @mn/storage
       - name: Check image identity, limits and isolation
-        run: node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs
+        run: |
+          npm run verify:helm
+          node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs scripts/test/enterprise-mcp-secrets.test.mjs
       - name: Exercise isolated Kind and check every proof
         run: python3 scripts/ci-kind-receipt.py

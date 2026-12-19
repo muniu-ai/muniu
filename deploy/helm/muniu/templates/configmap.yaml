@@ -77,7 +77,9 @@ data:
   MN_VAULT_KV_MOUNT: {{ .Values.vault.kvMount | quote }}
   MN_VAULT_TRANSIT_MOUNT: {{ .Values.vault.transitMount | quote }}
   MN_VAULT_TRANSIT_KEY: {{ .Values.vault.transitKey | quote }}
+  {{- if ne .Values.vault.namespace "" }}
   MN_VAULT_NAMESPACE: {{ .Values.vault.namespace | quote }}
+  {{- end }}
   MN_TELEMETRY_ENABLED: "false"
   MN_SANDBOX_RUNTIME_DRIVER: kubernetes
   MN_ENTERPRISE_SANDBOX_IMAGE: {{ .Values.sandbox.image | quote }}

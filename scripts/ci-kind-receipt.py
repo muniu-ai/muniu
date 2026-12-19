@@ -27,6 +27,11 @@ progress = {
     'network': 'calico-node" successfully rolled out',
     'postgres': 'muniu-kind-postgres" successfully rolled out',
     'minio': 'muniu-kind-minio" successfully rolled out',
+    'fixture': 'muniu-kind-fixture" successfully rolled out',
+    'minio-initialized': 'muniu-kind-minio-init condition met',
+    'vault-initialized': 'muniu-kind-vault-init condition met',
+    'host-failover': 'Kind Host owner',
+    'postgres-recovery': 'Kind PostgreSQL 重启后',
     'vault': 'muniu-kind-vault" successfully rolled out',
     'host': 'muniu-host" successfully rolled out',
     'worker': 'muniu-worker" successfully rolled out',
@@ -34,6 +39,9 @@ progress = {
 errors = ('out of memory', 'oomkilled', 'killed', 'evicted', 'disk pressure', 'no space left',
           'imagepullbackoff', 'errimagepull', 'crashloopbackoff', 'timed out', 'timeout',
           'connection refused', 'not found', 'assertionerror', 'too many requests', 'forbidden',
+          'MCP_CREDENTIAL_UNAVAILABLE'.lower(), 'rpc error', 'http 403', 'http 401', 'error: 404',
+          'policy', 'readiness probe failed', 'insufficient memory', 'insufficient cpu',
+          'backofflimitexceeded', 'failedscheduling', 'unhealthy', 'deadlineexceeded', 'context deadline exceeded',
           'checksum mismatch', 'failed to solve', 'failed to resolve', 'permission denied',
           'unauthorized', 'bad gateway', 'unable to connect', 'missing', 'digest', '429 too many',
           '内存或磁盘保护', '拒绝启动', '内存上限未生效', '节点归属不匹配', '不可用', '超时')
@@ -54,7 +62,7 @@ for line in job.stdout:
                 and result.get('nodeLimitMiB') == 2880 and result.get('probeLimitMiB') == 192):
             seen.add('cleanup')
             print('Cleanup OK. Peak host process tree MiB', peak, flush=True)
-    if re.search(r'fail|error|killed|timed out|denied|rejected|失败|超时|保护|拒绝|未生效|不匹配|^ +at ', line, re.I):
+    if re.search(r'fail|error|killed|timed out|denied|rejected|失败|超时|保护|拒绝|未生效|不匹配|^ +at |deadline|unhealthy|backoff|evict|insufficient|timeout|unavailable|not found|cannot|unable|connection refused|exit code', line, re.I):
         diagnostics.update(x for x in errors if x in line.lower())
         diagnostics.update(re.findall(r'(?:scripts/[\w/-]{1,65}\.mjs:\d+|error TS\d+|exit code: \d+|[A-Z_]{2,24}Error|HTTP [45]\d\d)', line, re.ASCII))
 status = job.wait()

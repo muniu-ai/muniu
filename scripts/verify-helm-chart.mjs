@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { parseAllDocuments } from "yaml";
+import { VaultMcpSecretStore } from "./lib/enterprise-mcp-secrets.mjs";
 
 const chart = "deploy/helm/muniu";
 const ciValues = `${chart}/values-ci.yaml`;
@@ -62,6 +65,19 @@ for (const [setting, expected] of [
 }
 
 const kind = helm(["template", "muniu", chart, "--namespace", "muniu-kind", "--values", kindValues]);
+// Exercise the Host's real configuration parser with Helm's actual environment.
+function verifyVaultConfig(manifest, expectedNamespace) {
+  const environments = parseAllDocuments(manifest).map(doc => doc.toJS())
+    .filter(item => item?.kind === "ConfigMap" && item.data?.MN_VAULT_ADDR);
+  if (environments.length !== 1) throw new Error("Kind 必须有唯一的 Vault 配置");
+  const env = environments[0].data;
+  new VaultMcpSecretStore({ address: env.MN_VAULT_ADDR, token: randomUUID(),
+    mount: env.MN_VAULT_KV_MOUNT, namespace: env.MN_VAULT_NAMESPACE });
+  if (env.MN_VAULT_NAMESPACE !== expectedNamespace) throw new Error("Vault 命名空间传递错误");
+}
+verifyVaultConfig(kind, undefined);
+verifyVaultConfig(helm(["template", "muniu", chart, "--namespace", "muniu-kind", "--values", kindValues,
+  "--set-string", "vault.namespace=operations/isolated"]), "operations/isolated");
 for (const required of [
   "secretKeyRef: { name: muniu-postgres-v2, key: url }",
   "name: muniu-event-integrity-v2",
