@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { enterpriseEvents } from './enterprise-events.js';
 import { dispatchEnterpriseWorkflows } from './enterprise-workflows-api.js';
 import type { EnterpriseWorkflowService } from './enterprise-workflows.js';
 import { dispatchEnterpriseKnowledge } from './enterprise-knowledge-api.js';
@@ -213,6 +214,13 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
       if (request.method === 'POST' && url.pathname === '/v2/auth/logout') {
         await auth.logout(decoded.tenantId!, opaqueToken); const h = headers(); h.append('Set-Cookie', cookie(sessionName, '', 0));
         return new Response(null, { status: 204, headers: h });
+      }
+      if (request.method === 'GET' && url.pathname === '/v2/events') {
+        if (current.session.cli) throw new EnterpriseError('CLI_SCOPE_DENIED', 403);
+        return await enterpriseEvents({ request, url, origin: options.origin, token: opaqueToken,
+          actor: current.actor, business, headers: headers(), reauthenticate: async () => {
+            await auth.resolveSession(decoded.tenantId!, opaqueToken);
+          } });
       }
       const matched = ENTERPRISE_HTTP_OPERATIONS.map(operation => ({ operation,
         match: new RegExp(`^${operation.path.replace(/\{[^}]+\}/gu, '([^/]+)')}$`, 'u').exec(url.pathname) }))

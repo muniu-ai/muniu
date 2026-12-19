@@ -130,6 +130,14 @@ export function createEnterpriseOpenApiDocument(): JsonObject {
         '400': failure('请求格式无效'), '401': failure('登录或会话无效'), '403': failure('当前权限或跨站防护拒绝'),
         '404': failure('当前作用域不存在该对象'), '409': failure('版本或幂等键冲突'), '410': failure('资料已撤回或内容不可用'), '413': failure('请求过大'), '415': failure('正文类型无效'), '503': failure('服务不可用') } };
   }
+  paths['/v2/events'] = { get: { operationId: 'enterpriseObjectEvents', security: [{ enterpriseBrowserSession: [] }],
+    parameters: [...['workspaceId', 'objectType', 'objectId'].map(name => ({ name, in: 'query', required: true,
+      schema: { type: 'string', minLength: 1, maxLength: 200 } })),
+      { name: 'Last-Event-ID', in: 'header', required: false, schema: { type: 'string', maxLength: 87 } }],
+    responses: { '200': { description: '当前可见字段发生变化时发出 refresh，使用服务器游标重连',
+      content: { 'text/event-stream': { schema: { type: 'string' } } } },
+      '400': failure('查询参数错误'), '401': failure('会话失效'), '403': failure('来源或会话不允许'),
+      '404': failure('当前作用域不可见'), '409': failure('游标不属于当前订阅') } } };
   paths['/v2/auth/login'] = { get: { operationId: 'enterpriseLogin', parameters: [
     { name: 'organizationId', in: 'query', required: true, schema: { type: 'string' } },
     { name: 'returnTo', in: 'query', required: false, schema: { type: 'string' } }], responses: { '302': { description: '跳转至已配置 OIDC 提供方' } } } };

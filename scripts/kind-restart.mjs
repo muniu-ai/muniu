@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { checkRestart, requireDedicatedCluster } from './lib/kind-restart.mjs';
+import { checkRestart, deploymentPodIds, requireDedicatedCluster } from './lib/kind-restart.mjs';
 
 assert.equal(process.env.MN_KIND_ISOLATED, '1');
 const cluster = process.env.MN_KIND_CLUSTER_NAME;
@@ -19,12 +19,7 @@ const selector = 'app.kubernetes.io/instance=muniu,app.kubernetes.io/component='
 function fleet() {
   return Object.fromEntries(components.map(component => {
     const pods = JSON.parse(kube('get', 'pods', '-l', selector + component, '-o', 'json')).items;
-    assert.equal(pods.length, 2);
-    return [component, pods.map(pod => {
-      assert.ok(!pod.metadata.deletionTimestamp && pod.spec.nodeName === node
-        && pod.status.conditions.some(c => c.type === 'Ready' && c.status === 'True'));
-      return pod.metadata.uid;
-    })];
+    return [component, deploymentPodIds(pods, component, node)];
   }));
 }
 function snapshot() {
@@ -43,9 +38,10 @@ function snapshot() {
 const initial = fleet();
 const previous = snapshot();
 for (const component of components) {
+  const deployed = selector + component + ',!batch.kubernetes.io/job-name';
   kube('scale', 'deployment/muniu-' + component, '--replicas=0');
-  kube('wait', '--for=delete', 'pod', '-l', selector + component, '--timeout=150s');
-  assert.equal(kube('get', 'pod', '-l', selector + component, '-o', 'name'), '');
+  kube('wait', '--for=delete', 'pod', '-l', deployed, '--timeout=150s');
+  assert.equal(kube('get', 'pod', '-l', deployed, '-o', 'name'), '');
 }
 process.stdout.write('E71_FLEET_OFFLINE\n');
 for (const component of components) {

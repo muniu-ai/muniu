@@ -22,3 +22,17 @@ test('restart refuses a foreign context, label, node or historical cluster', () 
   const old = 'muniu-industry-verification';
   assert.throws(() => requireDedicatedCluster({ cluster: old, context: 'kind-' + old, label: old, node: old + '-control-plane' }));
 });
+
+test('completed Coding proof shares the worker label but must not count as a deployment replica', async () => {
+  const { deploymentPodIds } = await import('../lib/kind-restart.mjs');
+  const pod = (uid, kind = 'ReplicaSet', phase = 'Running') => ({
+    metadata: { uid, ownerReferences: [{ controller: true, kind, name: kind === 'Job' ? 'muniu-production-coding' : 'muniu-worker-rs' }] },
+    spec: { nodeName: 'node' }, status: { phase, conditions: [{ type: 'Ready', status: 'True' }] },
+  });
+  const pair = [pod('one'), pod('two')];
+  assert.deepEqual(deploymentPodIds([...pair, pod('proof', 'Job', 'Succeeded')], 'worker', 'node'), ['one', 'two']);
+  assert.throws(() => deploymentPodIds([...pair, pod('proof', 'Job')], 'worker', 'node'));
+  assert.throws(() => deploymentPodIds([...pair, pod('three')], 'worker', 'node'));
+  assert.throws(() => deploymentPodIds([pair[0], pod('failed', 'ReplicaSet', 'Failed')], 'worker', 'node'));
+  assert.throws(() => deploymentPodIds(pair, 'host', 'node'));
+});
