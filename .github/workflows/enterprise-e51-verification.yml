@@ -46,6 +46,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install -p=1 sigs.k8s.io/kind@v0.27.0
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Compile the dependencies used by the approval observer
+        run: |
+          npm run build -w @mn/contracts
+          npm run build -w @mn/storage
       - name: Check image identity, limits and isolation
         run: node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs
       - name: Exercise isolated Kind and check every proof
