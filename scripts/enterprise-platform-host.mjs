@@ -29,7 +29,7 @@ export function enterprisePlatformOptions(configuration, env = process.env) {
     ...(configuration.webRoot === undefined ? {} : { webRoot: configuration.webRoot }),
     ...(configuration.loginOrganizations === undefined ? {} : { loginOrganizations: configuration.loginOrganizations }) };
 }
-async function main() {
+export async function startConfiguredEnterpriseHost() {
   const file = process.env.MN_ENTERPRISE_CONFIG_FILE;
   if (!file) throw new Error('ENTERPRISE_CONFIG_FILE_REQUIRED');
   const configuration = JSON.parse(await readFile(file, 'utf8'));
@@ -39,4 +39,4 @@ async function main() {
 }
 let directlyInvoked = false;
 try { directlyInvoked = !!process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch {}
-if (directlyInvoked) main().catch(() => { process.stderr.write('企业入口启动失败，请核对独立状态目录、Keychain 和 OIDC 配置。\n'); process.exitCode = 1; });
+if (directlyInvoked) startConfiguredEnterpriseHost().catch(() => { process.stderr.write('企业入口启动失败，请核对独立状态目录、Keychain 和 OIDC 配置。\n'); process.exitCode = 1; });

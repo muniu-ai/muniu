@@ -11,3 +11,8 @@ node_modules
 **/.npmrc
 apps/desktop-mac/src-tauri/target
 apps/desktop-mac/src-tauri/binaries
+# Native and historical regression fixtures are not runtime inputs.
+apps/desktop-mac/src-tauri/tests
+apps/cli/test
+scripts/test/legacy-packaged-host.test.mjs
+**/dist-enterprise

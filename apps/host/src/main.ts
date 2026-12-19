@@ -1,23 +1,11 @@
 #!/usr/bin/env node
-import { startLocalAgentOsHost } from "./local.js";
-import { desktopParentPid } from "./config.js";
-
-const parentPid = desktopParentPid();
-
-startLocalAgentOsHost().then((host) => {
-  process.stdout.write("木牛 Agent OS 0.2 已启动\n");
-  if (parentPid) {
-    const timer = setInterval(() => {
-      try {
-        process.kill(parentPid, 0);
-      } catch {
-        clearInterval(timer);
-        void host.close().finally(() => process.exit(0));
-      }
-    }, 2_000);
-    timer.unref();
-  }
-}).catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : "Host 启动失败"}\n`);
+// SPDX-License-Identifier: Apache-2.0
+// The npm bin and the direct launch script share a single configuration path.
+const entry = new URL("../../../scripts/enterprise-platform-host.mjs", import.meta.url);
+try {
+  const { startConfiguredEnterpriseHost } = await import(entry.href);
+  await startConfiguredEnterpriseHost();
+} catch {
+  process.stderr.write("企业入口启动失败，请核对独立状态目录、Keychain 和 OIDC 配置。\n");
   process.exitCode = 1;
-});
+}
