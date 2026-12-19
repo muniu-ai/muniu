@@ -13,6 +13,8 @@ checks = {
     'authoritative-gate': '"kindAuthoritativeGate":"passed"',
     'two-hosts': '"hosts":2',
     'two-workers': '"workers":2',
+    'orphan-lease': 'Kind orphan lease confirmed',
+    'takeover-completion': 'Kind fenced takeover confirmed',
     'stale-lease-rejected': '"fencing":"stale-rejected"',
     'rpo-zero': '"rpo":0',
     'enterprise-failover': '"kindEnterpriseV2":"passed"',
@@ -42,7 +44,7 @@ errors = ('out of memory', 'oomkilled', 'killed', 'evicted', 'disk pressure', 'n
           'MCP_CREDENTIAL_UNAVAILABLE'.lower(), 'rpc error', 'http 403', 'http 401', 'error: 404',
           'policy', 'readiness probe failed', 'insufficient memory', 'insufficient cpu',
           'backofflimitexceeded', 'failedscheduling', 'unhealthy', 'deadlineexceeded', 'context deadline exceeded',
-          'checksum mismatch', 'failed to solve', 'failed to resolve', 'permission denied',
+          'identity mismatch', 'node mismatch', 'invalid argument', 'unknown flag', 'stale', 'forbidden', 'backoff', 'unauthorized', 'econnreset', 'econnrefused', 'error from server', 'storage', 'policy', '失败', 'checksum mismatch', 'failed to solve', 'failed to resolve', 'permission denied',
           'unauthorized', 'bad gateway', 'unable to connect', 'missing', 'digest', '429 too many',
           '内存或磁盘保护', '拒绝启动', '内存上限未生效', '节点归属不匹配', '不可用', '超时')
 job = subprocess.Popen(['npm', 'run', 'verify:kind:isolated'], stdout=subprocess.PIPE,

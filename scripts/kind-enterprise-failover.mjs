@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 
 import { seedHostFlow, verifyCommittedEvent } from "./enterprise-host-flow.mjs";
 import { SigV4S3Client } from "./lib/s3-client.mjs";
+import { crashKindWorker } from "./lib/kind-worker-loss.mjs";
 import { createKindPortForward } from "./lib/kind-port-forward.mjs";
 
 const namespace = process.env.MN_KIND_NAMESPACE ?? "muniu-kind";
@@ -150,12 +151,22 @@ try {
   const originalOwner = initial.lease_owner;
   const originalFencing = Number(initial.fencing_token);
   assert.ok(workerPods.includes(originalOwner));
-  await run(["delete", "pod", originalOwner, "--grace-period=0", "--force", "--wait=false"], { capture: false });
+  const leasedPod = JSON.parse(await run(["get", "pod", originalOwner, "-o", "json"]));
+  await crashKindWorker({ cluster: process.env.MN_KIND_CLUSTER_NAME ?? "muniu-v2", owner: originalOwner, pod: leasedPod });
+  // Retire the Pod identity before Kubernetes can reuse its name for another claim.
+  await run(["delete", "pod", originalOwner, "--wait=false"], { capture: false });
+  const orphan = await job("kind-owner-loss");
+  assert.equal(orphan.status, "leased");
+  assert.equal(orphan.lease_owner, originalOwner);
+  assert.equal(Number(orphan.fencing_token), originalFencing);
+  process.stdout.write("Kind orphan lease confirmed\n");
   const takeover = await waitFor(async () => {
     const value = await job("kind-owner-loss");
     return value?.status === "leased" && Number(value.fencing_token) > originalFencing ? value : undefined;
   }, "30 秒租约过期后的 Kind Worker 接管", 60_000);
   assert.notEqual(takeover.lease_owner, originalOwner);
+  assert.ok(Date.parse(takeover.updated_at) >= Date.parse(orphan.lease_expires_at), "不得提前接管");
+  assert.equal(Number(takeover.attempts), 2);
   const stale = await psql(`
     update mn_v2.jobs set result_json='{"stale":true}'::jsonb
     where job_id='kind-owner-loss' and status='leased'
@@ -167,6 +178,8 @@ try {
     return value?.status === "completed" ? value : undefined;
   }, "Kind Worker 接管完成");
   assert.equal(completed.result_json.recovered, true);
+  assert.equal(completed.result_json.handledBy, takeover.lease_owner);
+  process.stdout.write("Kind fenced takeover confirmed\n");
 
   const postgresPod = (await run([
     "get", "pods", "--selector", "app=muniu-kind-postgres", "--output", "jsonpath={.items[0].metadata.name}",
