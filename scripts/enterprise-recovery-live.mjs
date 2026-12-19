@@ -12,6 +12,7 @@ import { createEnterpriseEventRepository } from '../apps/host/dist/enterprise-ev
 import { canonicalManifestPayload, verifyReleaseSignature } from './industry-delivery-release-gate.mjs';
 import { createPostgresPool } from './lib/postgres-pool.mjs';
 import { PostgresKernelStore } from './lib/postgres-kernel-store.mjs';
+import { verifyRestoredBusiness } from './lib/recovery-write.mjs';
 import { matchRecoveryReceipt } from './lib/recovery-receipt.mjs';
 import { isolatedDependencies, recoveryWindow } from './lib/enterprise-recovery-live.mjs';
 
@@ -205,8 +206,8 @@ async function exercise(lab, audit) {
     await admin.query('grant usage,select on all sequences in schema mn_enterprise_v1 to recovery_client');
     await admin.query('grant connect on database recovery to recovery_client');
     const runtime = fresh(connect(runtimeUrl.href));
-    const next = await runtime.identity.createWorkspace(actor, 'post-restore', { name: '恢复验证主体', mode: 'builtin' });
-    assert.notEqual(next.id, resource.workspaceId);
+    const next = await verifyRestoredBusiness(runtime, actor, resource);
+    assert.equal(next.reference.workspaceId, resource.workspaceId);
     await assert.rejects(runtime.permissions.assertAccess(actor, resource, 'read'), { code: 'OBJECT_ACCESS_DENIED' });
     const existing = await read(runtime.store, 'receipt');
     assert.deepEqual(existing, { id: 'receipt', streamVersion: 1, ...recovery });
@@ -224,7 +225,9 @@ try {
 } catch (error) {
   const where = error.stack?.match(/enterprise-recovery-live\.mjs:(\d+):/u)?.[1] ?? '0';
   const reason = ['E71_VAULT_REQUEST', 'E71_DEPENDENCY_NOT_READY', 'E71_RECOVERY_OVER_TARGET'].includes(error.message)
-    ? error.message : ['ERR_ASSERTION', '42501', 'ECONNREFUSED', '42P01', '23505'].includes(error.code) ? error.code : 'CHECK_FAILED';
+    ? error.message : ['ERR_ASSERTION', 'WORKSPACE_LIMIT_EXCEEDED', 'OBJECT_ACCESS_DENIED', 'PROTECTED_CONTENT_UNAVAILABLE', '42501', 'ECONNREFUSED', '42P01', '23505'].includes(error.code) ? error.code : 'CHECK_FAILED';
+  const sourceLine = error.stack?.match(/recovery-write\.mjs:(\d+):/u)?.[1];
+  if (sourceLine) process.stderr.write('E71_FAILURE BUSINESS ' + sourceLine + ' ' + reason + '\n');
   process.stderr.write('E71_FAILURE ' + stage + ' ' + where + ' ' + reason + '\n');
   process.exitCode = 1;
 } finally {
