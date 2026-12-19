@@ -63,7 +63,7 @@ function operations(evidence, stopped, label) {
   return evidence.operations;
 }
 
-export async function verifyJointRecovery(manifest, trustedKeys, directory, { now = Date.now() } = {}) {
+export async function verifyJointRecovery(manifest, trustedKeys, directory, { now = Date.now(), onVerifiedEffects } = {}) {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.kind, 'joint_recovery_checkpoint');
   identity(manifest.checkpointId, 'checkpoint');
@@ -120,6 +120,8 @@ export async function verifyJointRecovery(manifest, trustedKeys, directory, { no
   for (const operation of [...operations(effects, stopped, 'effects'), ...operations(restored, stopped, 'restoredOperations')])
     if (['running', 'unknown'].includes(operation.state) || time(operation.dispatchedAt, 'dispatch') >= earliest || time(operation.observedAt, 'observation') >= earliest)
       reconcile.add(operation.operationKey);
+  // The exercise verifier compares terminal effects in memory. Do not print the signed ledger.
+  onVerifiedEffects?.(effects.operations, restored.operations);
   return {
     status: 'inventory_verified', checkpointId: manifest.checkpointId,
     coverageStart: new Date(earliest).toISOString(), coverageEnd: manifest.sourceStoppedAt,

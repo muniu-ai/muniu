@@ -1,4 +1,4 @@
-name: enterprise-e63-kind
+name: enterprise-e71-recovery
 on:
   push:
     branches: [codex/enterprise-e5-1-ci]
@@ -46,14 +46,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install -p=1 sigs.k8s.io/kind@v0.27.0
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Compile the dependencies used by the approval observer
-        run: |
-          npm run build -w @mn/contracts
-          npm run build -w @mn/storage
-          npm run build -w @mn/kernel
+      - name: Compile the pinned runtime for the recovery exercise
+        run: node scripts/build-v2-runtime.mjs
       - name: Check image identity, limits and isolation
         run: |
           npm run verify:helm
-          node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs scripts/test/enterprise-mcp-secrets.test.mjs
-      - name: Exercise isolated Kind and check every proof
-        run: python3 scripts/ci-kind-receipt.py
+          node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs scripts/test/enterprise-mcp-secrets.test.mjs scripts/test/enterprise-recovery-live.test.mjs scripts/test/joint-recovery.test.mjs
+      - name: Verify isolated Kind, whole-fleet restart and three built-in joint restores
+        run: npm run verify:enterprise-recovery

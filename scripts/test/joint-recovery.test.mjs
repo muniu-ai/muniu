@@ -101,3 +101,70 @@ void test('撤销检查点陈旧、效果证据窗口缺口和缺失在途范围
     }
   } finally { await f.cleanup(); }
 });
+
+test('E7.1 丢失原承诺和回执时必须从外部核对，完整复原也不能自动解除隔离', async t => {
+  const { reviewRecovery } = await import('../enterprise-recovery-evidence.mjs');
+  const f = await fixture();
+  t.after(f.cleanup);
+  // Move both database recovery points inside the 15-minute boundary.
+  f.manifest.databases.agentOs.restorePoint = '2026-09-23T02:45:00.000Z';
+  f.manifest.databases.sales.restorePoint = '2026-09-23T02:50:00.000Z';
+  const scope = { tenantId: 'synthetic-tenant', connectionId: 'sales' };
+  const restored = { ...scope, operationKey: 'restored-running', dispatchedAt: '2026-09-23T00:55:00.000Z' };
+  f.manifest.artifacts.restoredOperations = await f.artifact('restored-operations.json', {
+    schemaVersion: 1, operations: [{ ...restored, state: 'running' }],
+  });
+  f.manifest.artifacts.effects = await f.artifact('effect-window.json', { schemaVersion: 1, coverageStart: earliest,
+    coverageEnd: stopped, includesActiveAtStart: true, operations: [{ ...scope, operationKey: 'missing-local-commit', receiptSha256: '0'.repeat(64),
+      dispatchedAt: '2026-09-23T02:57:00.000Z', observedAt: '2026-09-23T02:58:00.000Z', state: 'succeeded' },
+      { ...restored, observedAt: '2026-09-23T02:59:00.000Z', state: 'succeeded', receiptSha256: '1'.repeat(64) }] });
+  f.seal();
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  f.trusted.keys.push({ keyId: 'exercise', algorithm: 'Ed25519', revoked: false, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) });
+  const report = { schemaVersion: 1, kind: 'recovery_exercise', checkpointId: f.manifest.checkpointId,
+    checkpointSha256: createHash('sha256').update(canonicalManifestPayload(f.manifest)).digest('hex'),
+    isolationStartedAt: stopped, restoreStartedAt: stopped, restoredAt: at, businessVerifiedAt: '2026-09-23T07:00:00.000Z',
+    postgresVerified: true, objectStoreVerified: true, keyAccessVerified: true, currentRevocationsVerified: true,
+    lostCommittedEvents: 0, forbiddenDispatches: 0, forbiddenExternalWrites: 0, replayedInputs: 0, externalLedgerComplete: true,
+    reconciliations: ['missing-local-commit', 'restored-running'].map((operationKey, index) => ({
+      operationKey, tenantId: 'synthetic-tenant', connectionId: 'sales', observedAt: '2026-09-23T05:00:00.000Z',
+      outcome: 'succeeded', receiptSha256: String(index).repeat(64), operationRestored: true, repeatedWrites: 0,
+    })) };
+  const run = async (patch = {}) => {
+    const body = { ...report, ...patch };
+    body.signature = { algorithm: 'Ed25519', keyId: 'exercise', value: sign(null, canonicalManifestPayload(body), privateKey).toString('base64') };
+    return reviewRecovery(f.manifest, f.trusted, f.root, body, { now: Date.parse('2026-09-23T08:00:00.000Z') });
+  };
+  const result = await run();
+  assert.equal(result.rpoMinutes, 15); assert.equal(result.rtoMinutes, 240);
+  assert.equal(result.replayAllowed, false); assert.equal(result.productionAdmission, false);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-tenant|missing-local-commit|restored-running/);
+  for (const changed of [{ tenantId: 'other' }, { connectionId: 'other' }, { receiptSha256: 'e'.repeat(64) }]) {
+    await assert.rejects(run({ reconciliations: [{ ...report.reconciliations[0], ...changed }, report.reconciliations[1]] }));
+  }
+  for (const patch of [
+    { reconciliations: report.reconciliations.slice(1) }, { reconciliations: [...report.reconciliations, report.reconciliations[0]] },
+    { reconciliations: [{ ...report.reconciliations[0], outcome: 'unknown' }, report.reconciliations[1]] },
+    { reconciliations: [{ ...report.reconciliations[0], outcome: 'not_executed' }, report.reconciliations[1]] },
+    { reconciliations: [{ ...report.reconciliations[0], repeatedWrites: 1 }, report.reconciliations[1]] },
+    { businessVerifiedAt: '2026-09-23T07:00:00.001Z' }, { businessVerifiedAt: at }, { businessVerifiedAt: null },
+    { lostCommittedEvents: 1 }, { forbiddenExternalWrites: 1 }, { forbiddenDispatches: 1 }, { replayedInputs: 1 },
+    { currentRevocationsVerified: false }, { keyAccessVerified: false }, { objectStoreVerified: false },
+    { externalLedgerComplete: false }, { checkpointSha256: 'f'.repeat(64) },
+  ]) await assert.rejects(run(patch));
+  f.manifest.databases.agentOs.restorePoint = '2026-09-23T02:44:59.999Z'; f.seal();
+  await assert.rejects(run({ checkpointSha256: createHash('sha256').update(canonicalManifestPayload(f.manifest)).digest('hex') }), /RPO/u);
+});
+
+test('外部账本未知、缺失或作用域冲突时，不能用本地记录推断未执行', async () => {
+  const { matchRecoveryReceipt } = await import('../lib/recovery-receipt.mjs');
+  const entry = { tenantId: 't', connectionId: 'a', operationKey: 'o', receiptSha256: 'a'.repeat(64), outcome: 'not_executed' };
+  const receipt = { ...entry, state: 'failed', noEffectConfirmed: true };
+  assert.doesNotThrow(() => matchRecoveryReceipt(entry, receipt));
+  for (const other of [undefined, { ...receipt, state: 'unknown' }, { ...receipt, state: 'running' },
+    { ...receipt, noEffectConfirmed: false }, { ...receipt, state: 'succeeded' }]) {
+    assert.throws(() => matchRecoveryReceipt(entry, other));
+  }
+  assert.throws(() => matchRecoveryReceipt(entry, receipt, { ...receipt, tenantId: 'other' }));
+  assert.throws(() => matchRecoveryReceipt(entry, receipt, { ...receipt, state: 'succeeded' }));
+});

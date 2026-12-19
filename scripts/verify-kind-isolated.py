@@ -34,6 +34,12 @@ def stop_on_signal(signum, _frame):
 def main():
     if sys.platform != 'linux':
         raise SystemExit('请使用独立 Linux 验收机，当前设备未启动集群。')
+    if sys.argv[1:] not in ([], ['--recovery']):
+        raise SystemExit('Unknown Kind verification option')
+    recovery = sys.argv[1:] == ['--recovery']
+    if recovery and (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'Linux'
+                     or os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT')):
+        raise SystemExit('Recovery requires a disposable GitHub runner with a local Docker daemon')
     engine = shutil.which('docker')
     for tool in ('node', 'npm', 'docker', 'kind', 'kubectl', 'helm', 'curl', 'ps'):
         if not shutil.which(tool):
@@ -67,6 +73,7 @@ def main():
         env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'],
                'KUBECONFIG': str(temp / 'kubeconfig'), 'KIND_EXPERIMENTAL_PROVIDER': 'docker',
                'MN_KIND_CLUSTER_NAME': cluster, 'MN_KIND_ENGINE': engine, 'MN_KIND_BUILDER': builder,
+               'MN_KIND_RECOVERY': '1' if recovery else '0',
                'MN_KIND_KEEP': '0', 'MN_KIND_STREAM_IMAGES': '1', 'MN_KIND_ISOLATED': '1',
                'GOMAXPROCS': '2', 'GOMEMLIMIT': '320MiB', 'NODE_OPTIONS': '--max-old-space-size=384'}
         if docker('ps', '-aq', '--filter', 'label=io.x-k8s.kind.cluster=' + cluster):

@@ -49,11 +49,29 @@ errors = ('out of memory', 'oomkilled', 'killed', 'evicted', 'disk pressure', 'n
           'identity mismatch', 'node mismatch', 'invalid argument', 'unknown flag', 'stale', 'forbidden', 'backoff', 'unauthorized', 'econnreset', 'econnrefused', 'error from server', 'storage', 'policy', '失败', 'checksum mismatch', 'failed to solve', 'failed to resolve', 'permission denied',
           'unauthorized', 'bad gateway', 'unable to connect', 'missing', 'digest', '429 too many',
           '内存或磁盘保护', '拒绝启动', '内存上限未生效', '节点归属不匹配', '不可用', '超时')
-job = subprocess.Popen(['npm', 'run', 'verify:kind:isolated'], stdout=subprocess.PIPE,
+if sys.argv[1:] not in ([], ['--recovery']):
+    sys.exit(2)
+recovery = sys.argv[1:] == ['--recovery']
+if recovery:
+    checks.update({'whole-fleet-offline': 'E71_FLEET_OFFLINE', 'whole-fleet-restarted': 'E71_FLEET_RECOVERED'})
+command = ['npm', 'run', 'verify:kind:isolated'] + (['--', '--recovery'] if recovery else [])
+job = subprocess.Popen(command, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
 seen = set()
 diagnostics = set()
+rounds = 0
 for line in job.stdout:
+    if recovery and re.fullmatch(r'E71_(?:SOURCE_PG|SOURCE_CAS|SOURCE_KMS|SEED|CHECKPOINT|WINDOW|RESTORE_PG|RESTORE_STORES|CAS_BLOCKED|KMS_BLOCKED|REBUILD|RECONCILE|VERIFY_WRITES|FAILURE [A-Z_]+ [0-9]+ [A-Z0-9_]+)', line.strip()):
+        print(line.strip(), flush=True)
+    if recovery and line.startswith('{"jointRecovery":'):
+        proof = json.loads(line)
+        if (proof.get('jointRecovery') == 'builtin' and proof.get('cleaned') is True
+                and all(type(proof.get(k)) is int for k in ('rpoMs', 'rtoMs', 'objectCount', 'restoredFacts'))
+                and 0 <= proof['rpoMs'] <= 900000 and 0 < proof['rtoMs'] <= 14400000
+                and proof['objectCount'] > 0 and proof['restoredFacts'] == 5):
+            rounds += 1
+            print('Builtin restore', rounds, 'RPO(ms)', proof['rpoMs'], 'RTO(ms)', proof['rtoMs'],
+                  'objects', proof['objectCount'], 'facts', proof['restoredFacts'], flush=True)
     for reason in ('执行发起人的当前授权已撤销', '批准人的当前审核授权已撤销', '批准不属于当前工具调用',
                    '候选实际镜像摘要不一致', '候选运行证明无效', '候选运行配置已变化', '无法创建 Kubernetes 候选 Pod',
                    '候选 Pod 身份已变化', 'Kubernetes 候选命令失败', '无法读取候选运行证明', '预算不足',
@@ -78,6 +96,8 @@ for line in job.stdout:
         diagnostics.update(re.findall(r'(?:scripts/[\w/-]{1,65}\.mjs:\d+|error TS\d+|exit code: \d+|[A-Z_]{2,24}Error|HTTP [45]\d\d)', line, re.ASCII))
 status = job.wait()
 missing = (set(checks) | {'cleanup'}) - seen
+if recovery and rounds != 3:
+    missing.add('three-builtin-restores')
 if status or missing:
     print('exit', status, 'missing', sorted(missing), 'diagnostics', sorted(diagnostics)[:30])
     sys.exit(status or 1)
