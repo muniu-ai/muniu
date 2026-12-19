@@ -35,7 +35,7 @@ export class EnterpriseArtifactService {
           citationLabels.set(digest, source.title + '（版本 ' + citation.sourceVersion + '，' + location + '）');
         }
         parts.push('引用：' + citationLabels.get(digest)!);
-      } else for (const source of finding.sources) parts.push('业务来源：' + (objectLabels[source.objectType] ?? '业务对象') + '（编号 ' + source.objectId + '，版本 ' + source.streamVersion + '）');
+      } else for (const source of finding.sources) parts.push('业务来源：' + (objectLabels[source.objectType] ?? '业务对象') + '（编号 ' + source.objectId + '，版本 ' + ('provider' in source ? source.sourceVersion + '，提供方 ' + source.provider : source.streamVersion) + '）');
     }
     const judgments = { satisfied: '认为满足', missing: '缺少资料', unknown: '尚不确定' };
     parts.push(...report.acceptance.map(a => '模型自检：' + a.criterion + '（' + judgments[a.status] + '）'), ...report.unknown.map(value => '未知事项：' + value));

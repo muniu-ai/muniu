@@ -2,7 +2,7 @@
 import { checkedEnterpriseModel } from './enterprise-models.js';
 import { randomBytes } from 'node:crypto';
 import { resolveEnterpriseWorkflow } from './enterprise-workflows.js';
-import { parseEnterpriseContract, type BudgetAccountV1, type BudgetReservationV1, type Job, type Approval, type EnterpriseContractTypes, type Execution, type ExecutionAuthority, type PlanRevision, type TaskNode } from '@mn/contracts';
+import { parseEnterpriseContract, sameEnterpriseObject, type BudgetAccountV1, type BudgetReservationV1, type Job, type Approval, type EnterpriseContractTypes, type Execution, type ExecutionAuthority, type PlanRevision, type TaskNode } from '@mn/contracts';
 import { AgentOsKernel, appendKernelEvent, releaseBudget, assertAuthorityAttenuation, computeExecutionAuthorityCommitment, amendBudgetAccount, createBudgetAccount, reserveBudget, sha256, type KernelJobLeaseAssertion, type KernelTransaction } from '@mn/kernel';
 import { EnterpriseError, assertModelQuota, type EnterpriseActor } from '@mn/enterprise-services';
 import { EnterprisePlanError, validateEnterprisePlan, readyEnterpriseNodes, type EnterpriseNodeAttempt, type EnterprisePlanContext } from '@mn/task-orchestration';
@@ -59,8 +59,15 @@ export class EnterpriseGoalService {
   private view(tx: KernelTransaction, goal: EnterpriseGoalRecord): View {
     const stored = goal.planId ? tx.getProjection<PlanRevision & { streamVersion: number }>(ENTERPRISE_PLAN, goal.planId) : undefined;
     const plan = stored ? (({ streamVersion: _version, ...value }) => value)(stored) : undefined;
+    // Historical inputs can leave the current authority when a goal is revised.
+    const prior = plan && plan.revision > 1 ? tx.getProjection<PlanRevision & { streamVersion: number }>(
+      ENTERPRISE_PLAN, 'plan:' + goal.id + ':' + (plan.revision - 1)) : undefined;
+    const previousPlan = prior && prior.tenantId === goal.tenantId && prior.workspaceId === goal.workspaceId
+      && prior.goalId === goal.id && prior.authorityRevisionId === goal.authorityRevisionId
+      && prior.revision === goal.planRevision - 1 && sha256(prior.inputRefs) === sha256(plan?.inputRefs)
+      ? (({ streamVersion: _version, ...value }) => value)(prior) : undefined;
     return { id: goal.id, tenantId: goal.tenantId, workspaceId: goal.workspaceId, streamVersion: goal.streamVersion, ownerPrincipalId: goal.owner.principalId, spec: goal.spec, status: goal.status, paused: goal.paused, cancelRequested: !!goal.cancelRequested, scopeDigest: goal.scopeDigest,
-      ...(goal.initialEvaluation ? { initialEvaluation: goal.initialEvaluation } : {}), ...(goal.policyOrigin ? { policyOrigin: goal.policyOrigin } : {}), createdAt: goal.createdAt, updatedAt: goal.updatedAt, ...(goal.authorityRevisionId ? { authorityRevisionId: goal.authorityRevisionId } : {}), ...(goal.attention ? { attention: goal.attention } : {}), ...(plan ? { plan } : {}),
+      ...(goal.initialEvaluation ? { initialEvaluation: goal.initialEvaluation } : {}), ...(goal.policyOrigin ? { policyOrigin: goal.policyOrigin } : {}), createdAt: goal.createdAt, updatedAt: goal.updatedAt, ...(goal.authorityRevisionId ? { authorityRevisionId: goal.authorityRevisionId } : {}), ...(goal.attention ? { attention: goal.attention } : {}), ...(plan ? { plan } : {}), ...(previousPlan ? { previousPlan } : {}),
       attempts: this.attempts(tx, goal.id).map(a => ({ id: a.id, kind: a.kind, nodeId: this.attemptReadable(tx, a, goal.owner) ? a.node.id : 'restricted', ordinal: a.ordinal, executionId: a.executionId, planRevision: a.planRevision, status: a.status, updatedAt: a.updatedAt,
         ...(a.reasonCode ? { reasonCode: a.reasonCode } : {}), ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.costNanoMinorUnits === undefined ? {} : { costNanoMinorUnits: a.costNanoMinorUnits }) })) };
   }
@@ -93,7 +100,7 @@ export class EnterpriseGoalService {
     if (!attempt || attempt.goalId !== goalId || goal.owner.principalId !== actor.principalId || attempt.status !== 'completed' || attempt.kind !== 'task') throw new EnterpriseError('REPORT_NOT_ACCEPTABLE', 409);
     const scope = tx.getProjection<GoalScope>(ENTERPRISE_GOAL_SCOPE, attempt.scopeId);
     if (!scope || !this.attemptReadable(tx, attempt, actor)) throw new EnterpriseError('OBJECT_ACCESS_DENIED');
-    return { title: scope.template.spec.title, workspaceId: goal.workspaceId, bindings: scope.template.spec.sources.map(source => ({ ...source, reference: attempt.node.inputRefs.find(ref => ref.objectType === source.reference.objectType && ref.objectId === source.reference.objectId) ?? source.reference })) };
+    return { title: scope.template.spec.title, workspaceId: goal.workspaceId, bindings: scope.template.spec.sources.map(source => ({ ...source, reference: attempt.node.inputRefs.find(ref => sameEnterpriseObject(ref, source.reference)) ?? source.reference })) };
   }
   async result(actor: EnterpriseActor, goalId: string, attemptId: string): Promise<EnterpriseContractTypes['EnterpriseGoalReportView']> {
     return this.operating.bridge.store.transact(actor.tenantId, tx => {
@@ -331,7 +338,7 @@ export class EnterpriseGoalService {
     if (attempt.kind === 'diagnostic' && (!attempt.diagnosticFor || !goal.diagnosticExecutions?.includes(attempt.diagnosticFor))) throw new EnterpriseError('DIAGNOSTIC_SCOPE_INVALID', 409);
     assertAuthorityAttenuation(tx.getProjection<ExecutionAuthority>('authority', goal.authorityRevisionId!)!, authority);
     if (phase === 'dispatch' && !this.availableModels(goal).some(m => sha256(m) === sha256(attempt.model))) throw new EnterpriseError('MODEL_BINDING_CHANGED', 409);
-    const sources = attempt.node.inputRefs.map(reference => ({ reference, fields: goal.spec.sources.find(s => s.reference.objectType === reference.objectType && s.reference.objectId === reference.objectId)!.fields }));
+    const sources = attempt.node.inputRefs.map(reference => ({ reference, fields: goal.spec.sources.find(s => sameEnterpriseObject(s.reference, reference))!.fields }));
     this.operating.sources(tx, goal.owner, goal.workspaceId, sources, true);
     if (Date.parse(attempt.node.budget.deadline) <= Date.parse(this.now())) throw new EnterpriseError('TASK_EXPIRED', 409);
     return goal;

@@ -17,6 +17,10 @@ import { mkdir, readdir, readFile, writeFile, lstat } from 'node:fs/promises';
 import { acquireLocalStateLock, FileCas, MacOsKeychainKeyProvider, SqliteStorage, DEFAULT_PROJECTION_JOURNAL_NAMESPACES, runKeychainCommand, type KeyProvider } from '@mn/storage';
 import { EnterpriseExecutionRuntime } from './enterprise-execution-runtime.js';
 import { EnterpriseProviderService } from './enterprise-provider-service.js';
+import { EnterpriseProviderRequestRegistry, type SalesActionEnabled } from './enterprise-provider-request-registry.js';
+import { EnterpriseSalesReadClient } from './enterprise-sales-read-client.js';
+import { createSalesSourceReadWorkerHandler, SALES_SOURCE_READ_JOB } from './enterprise-sales-source-worker.js';
+import type { EnterpriseProviderConfiguration } from './enterprise-provider-config.js';
 import { EnterpriseError } from '@mn/enterprise-services';
 import { createEnterpriseEventRepository } from './enterprise-event-repository.js';
 import { createEnterpriseHost, type EnterpriseHostOptions } from './enterprise-host.js';
@@ -39,6 +43,7 @@ export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions,
   readonly operatingBackground?: boolean;
   readonly evaluationOptions?: Omit<ConstructorParameters<typeof EnterpriseEvaluationRuntime>[0], 'operating' | 'protection'> & { readonly modelsFor?: (tenantId: string, workspaceId: string) => readonly EvaluationModel[] };
   readonly executionProviders?: Pick<ConstructorParameters<typeof EnterpriseExecutionRuntime>[0], 'resolveProvider' | 'usageForReceipt'>;
+  readonly providerConfiguration?: EnterpriseProviderConfiguration;
   readonly stateRoot?: string;
   readonly host?: string;
   readonly port?: number;
@@ -48,6 +53,7 @@ export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions,
   readonly keys?: { readonly hmacKey: Uint8Array; readonly keyProvider: KeyProvider };
 }
 export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOptions) {
+  if (options.providerConfiguration && options.providerConfiguration.profile !== options.profile) throw new EnterpriseError('ENTERPRISE_PROVIDER_PROFILE_MISMATCH', 503);
   const configured = options.stateRoot ?? process.env.MN_ENTERPRISE_STATE_ROOT ?? join(homedir(), '.muniu', 'enterprise-v1');
   if (!isAbsolute(configured) || !configured.trim()) throw new Error('ENTERPRISE_STATE_ROOT_INVALID');
   const root = resolve(configured), markerPath = join(root, 'enterprise-state.json');
@@ -80,22 +86,44 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     const cas = new FileCas({ rootDir: join(root, 'objects') });
     store = new SqliteStorage({ databaseFile, hmacKey: keys.hmacKey, now: () => new Date(options.now?.() ?? new Date().toISOString()), projectionJournal:{cas,keyProvider:keys.keyProvider,namespaces:DEFAULT_PROJECTION_JOURNAL_NAMESPACES} });
     const repository = createEnterpriseEventRepository({ store, cas, keyProvider: keys.keyProvider, allowExecutionEvents:true });
+    const operating = new EnterpriseOperatingService({ store, repository, now: options.now });
+    const providerConfiguration = options.providerConfiguration;
+    const salesActionEnabled: SalesActionEnabled = (tenantId, workspaceId, action) =>
+      providerConfiguration?.forWorkspace(tenantId, workspaceId)?.allowedActions?.includes(action) === true;
+    let executionRuntime: EnterpriseExecutionRuntime;
+    const federation = providerConfiguration
+      ? new EnterpriseProviderRequestRegistry({ store, repository, now: options.now,
+        connectionFor: (id, workspaceId) => providerConfiguration.connectionFor(id, workspaceId),
+        resolveLeasedSalesRead: (tx, records, boundary) => operating.resolveLeasedSalesReadInTransaction(tx, records, boundary),
+        resolveLeasedSalesExecution: (tx, records, lease, intent) => executionRuntime.resolveLeasedSalesExecutionInTransaction(tx, records, lease, intent),
+        resolveSalesFollowupReceipt: (tx, records, scope, operationKey) => executionRuntime.resolveSalesFollowupReceiptInTransaction(tx, records, scope, operationKey),
+        resolveSalesQuotePackage: (tx, records, actor, workspaceId, connectionId, reference) =>
+          executionRuntime.resolveSalesQuotePackageInTransaction(tx, records, actor, workspaceId, connectionId, reference),
+      })
+      : options.federation;
     let businessProviders: EnterpriseProviderService;
-    const executionRuntime = new EnterpriseExecutionRuntime({store,repository,now:options.now,
+    executionRuntime = new EnterpriseExecutionRuntime({store,repository,now:options.now,salesActionEnabled,
       resolveProvider: options.executionProviders?.resolveProvider ?? ((tenantId, workspaceId, id) => businessProviders.resolveRuntime(tenantId, workspaceId, id)),
       usageForReceipt: options.executionProviders?.usageForReceipt ?? ((receipt, action) => {
-        if (action.provider !== 'builtin' || receipt.provider !== 'builtin') throw new EnterpriseError('USAGE_METER_UNCONFIGURED', 503);
+        if (action.provider !== receipt.provider || (action.provider !== 'builtin' &&
+          (action.provider !== 'sales' || !salesActionEnabled(action.tenantId, action.workspaceId, action.action)))) throw new EnterpriseError('USAGE_METER_UNCONFIGURED', 503);
         return { tokens: 0, costMinorUnits: '0', currency: 'CNY' };
       }) });
-    businessProviders = new EnterpriseProviderService({ store, repository, execution: executionRuntime, protection: { cas, keyProvider: keys.keyProvider }, now: options.now });
-    const operating = new EnterpriseOperatingService({ store, repository, now: options.now });
+    const salesClientFor = (tenantId: string, workspaceId: string) => {
+      const peer = providerConfiguration?.forWorkspace(tenantId, workspaceId);
+      if (!federation || !peer?.enabled || !peer.endpoint || peer.tenantId !== tenantId || peer.workspaceId !== workspaceId) return undefined;
+      return new EnterpriseSalesReadClient({ registry: federation, connection: { id: peer.id, tenantId: peer.tenantId, workspaceId: peer.workspaceId,
+        baseUrl: peer.endpoint, allowLoopbackHttp: options.profile === 'development' } });
+    };
+    businessProviders = new EnterpriseProviderService({ store, repository, execution: executionRuntime, protection: { cas, keyProvider: keys.keyProvider },
+      now: options.now, salesClientFor, salesActionEnabled });
     const evaluation = new EnterpriseEvaluationRuntime({ operating, protection: { cas, keyProvider: keys.keyProvider }, modelFor: options.evaluationOptions?.modelFor ?? (() => undefined), secretStore: options.evaluationOptions?.secretStore ?? { async read() { throw new EnterpriseError('MODEL_CREDENTIAL_UNAVAILABLE', 503); } }, ...options.evaluationOptions });
     const goals = new EnterpriseGoalService({ operating, modelsFor: options.evaluationOptions?.modelsFor ?? ((tenant, workspace) => { const model = options.evaluationOptions?.modelFor(tenant, workspace); return model ? [model] : []; }) });
     const taskRuntime = new EnterpriseTaskRuntime({ goals, protection: { cas, keyProvider: keys.keyProvider }, secretStore: evaluation.options.secretStore, invoke: options.evaluationOptions?.invoke, quote: options.evaluationOptions?.quote });
     const workflows = new EnterpriseWorkflowService({ operating });
     const knowledge = new EnterpriseKnowledgeService({ operating, protection: { cas, keyProvider: keys.keyProvider } });
     const artifacts = new EnterpriseArtifactService({ goals, knowledge }), experiences = new EnterpriseExperienceService({ artifacts, knowledge });
-    host = createEnterpriseHost({ ...options, repository, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
+    host = createEnterpriseHost({ ...options, repository, federation, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
     for (const organization of options.organizations) {
       if (options.providers[organization.tenantId]?.issuer !== organization.issuer) throw new Error('OIDC_PROVISIONING_ISSUER_MISMATCH');
       await host.identity.provision(organization);
@@ -106,7 +134,9 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     let closed = false, cycle: Promise<void> | undefined;
     const stop = new AbortController();
     const worker = new AgentOsWorker({ id: 'enterprise-local-' + marker.instanceId, store: evaluation.workerStore(activeStore), now: () => new Date(options.now?.() ?? new Date().toISOString()),
-      lock: { engineLockDigest: 'in-process', expectedEngineLockDigest: 'in-process', pluginLockDigest: 'in-process', expectedPluginLockDigest: 'in-process' }, handlers: { 'enterprise.evaluation': evaluation.workerHandler(), 'enterprise.task': taskRuntime.workerHandler(), 'provider.action.execute': executionRuntime.workerHandler() }, kinds: ['enterprise.evaluation', 'enterprise.task', 'provider.action.execute'] });
+      lock: { engineLockDigest: 'in-process', expectedEngineLockDigest: 'in-process', pluginLockDigest: 'in-process', expectedPluginLockDigest: 'in-process' },
+      handlers: { 'enterprise.evaluation': evaluation.workerHandler(), 'enterprise.task': taskRuntime.workerHandler(),
+        'provider.action.execute': executionRuntime.workerHandler(), [SALES_SOURCE_READ_JOB]: createSalesSourceReadWorkerHandler({ operating, clientFor: salesClientFor }) } });
     const runOperatingCycle = () => {
       if (closed) return Promise.resolve();
       if (cycle) return cycle;
@@ -115,9 +145,12 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
         for (const tenant of tenants) {
           const identity = reduceIdentityEvents(await repository.read(tenant));
           for (const workspace of identity.workspaces.values()) {
-            await operating.initializeWorkspace(tenant, workspace.id);
+            const peer = workspace.mode === 'sales' ? providerConfiguration?.forWorkspace(tenant, workspace.id) : undefined;
+            const connectionId = peer?.enabled && peer.endpoint && peer.tenantId === tenant && peer.workspaceId === workspace.id ? peer.id : undefined;
+            await operating.initializeWorkspace(tenant, workspace.id, connectionId);
             await operating.ingestBusinessChanges(tenant, workspace.id);
             await operating.tick(tenant, workspace.id);
+            if (connectionId) await operating.scheduleSalesSourceReads(tenant, workspace.id, 'sales:' + connectionId, stop.signal);
           }
           await goals.runTenant(tenant);
         }

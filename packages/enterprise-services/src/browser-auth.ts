@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { JsonObject } from '@mn/contracts';
+import type { EnterpriseContractTypes, JsonObject } from '@mn/contracts';
 import type { EnterpriseRecord, EnterpriseRepository } from './repository.js';
 import { EnterpriseError, opaqueHash, reduceIdentityEvents, requireActor, type EnterpriseActor, type OrganizationMember } from './identity.js';
 export interface LoginAttempt {
@@ -8,6 +8,7 @@ export interface LoginAttempt {
   readonly browserHash: string; readonly returnTo: string; readonly expiresAt: string; readonly consumed: boolean;
 }
 export interface BrowserSession {
+  readonly cli?: { readonly parentId: string; readonly access: 'inspect' | 'manage'; readonly requestId: string; readonly origin: string };
   readonly id: string; readonly principalId: string; readonly sessionEpoch: number; readonly csrfToken: string;
   readonly expiresAt: string; readonly revoked: boolean; readonly streamVersion: number;
 }
@@ -75,10 +76,43 @@ export class BrowserAuthService {
       } };
     });
   }
-  async resolveSession(tenantId: string, token: string): Promise<{ actor: EnterpriseActor; session: BrowserSession; member: OrganizationMember }> {
+  /** The browser approves a locally generated challenge. The CLI secret never enters this event. */
+  async grantCli(actor: EnterpriseActor, origin: string, key: string,
+    input: EnterpriseContractTypes['EnterpriseCliGrantCreate']): Promise<EnterpriseContractTypes['EnterpriseCliGrantView']> {
+    const parentId = actor.sessionId;
+    if (!parentId || !key.trim() || !/^[0-9a-f]{64}$/u.test(input.challenge) || !['inspect', 'manage'].includes(input.access))
+      throw new EnterpriseError('INVALID_CLI_GRANT', 400);
+    const requestId = opaqueHash(JSON.stringify([parentId, key]));
+    return this.options.repository.transact(actor.tenantId, records => {
+      const state = reduceIdentityEvents(records);
+      const sessions = authState(records).sessions;
+      const parent = sessions.get(parentId);
+      if (!parent || parent.cli) throw new EnterpriseError('BROWSER_SESSION_REQUIRED', 403);
+      const check = () => { requireActor(state, actor, false, this.now()); };
+      check();
+      const earlier = [...sessions.values()].find(session => session.cli?.requestId === requestId);
+      if (earlier) {
+        if (earlier.id !== input.challenge || earlier.cli?.access !== input.access || earlier.cli.origin !== origin)
+          throw new EnterpriseError('IDEMPOTENCY_KEY_REUSED', 409);
+        if (earlier.revoked || Date.parse(earlier.expiresAt) <= Date.parse(this.now())) throw new EnterpriseError('CLI_GRANT_EXPIRED', 409);
+        return { events: [], value: { access: input.access, expiresAt: earlier.expiresAt }, assertBeforeCommit: check };
+      }
+      if (sessions.has(input.challenge)) throw new EnterpriseError('CLI_GRANT_ALREADY_USED', 409);
+      const expiresAt = new Date(Math.min(Date.parse(parent.expiresAt), Date.parse(this.now()) + 15 * 60_000)).toISOString();
+      const session: BrowserSession = { id: input.challenge, principalId: actor.principalId, sessionEpoch: actor.sessionEpoch,
+        csrfToken: opaque(), expiresAt, streamVersion: 1, revoked: false, cli: { parentId, origin, access: input.access, requestId } };
+      return { events: [this.event('enterprise.auth.session_created', session.id, 0, actor.principalId, { session })],
+        value: { access: input.access, expiresAt }, assertBeforeCommit: () => {
+          check();
+          if (Date.parse(expiresAt) <= Date.parse(this.now())) throw new EnterpriseError('CLI_GRANT_EXPIRED', 409);
+        } };
+    });
+  }
+  async resolveSession(tenantId: string, token: string, cliOrigin?: string): Promise<{ actor: EnterpriseActor; session: BrowserSession; member: OrganizationMember }> {
     const records = await this.options.repository.read(tenantId);
     const session = authState(records).sessions.get(opaqueHash(token));
     if (!session || session.revoked || Date.parse(session.expiresAt) <= Date.parse(this.now())) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
+    if (cliOrigin === undefined ? !!session.cli : session.cli?.origin !== cliOrigin) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
     const actor = { tenantId, principalId: session.principalId, sessionEpoch: session.sessionEpoch, sessionId: session.id };
     const member = requireActor(reduceIdentityEvents(records), actor, true, this.now());
     return { actor, session, member };

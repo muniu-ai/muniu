@@ -61,6 +61,7 @@
     "verify:enterprise-dependencies": "node scripts/enterprise-e2e.mjs --with-compose",
     "verify:enterprise-e2e": "node scripts/enterprise-e2e.mjs --with-compose",
     "verify:helm": "node scripts/verify-helm-chart.mjs",
+    "verify:kind:isolated": "python3 scripts/verify-kind-isolated.py",
     "verify:kind": "scripts/verify-kind-sandbox.sh",
     "verify:release": "node scripts/verify-release-contract.mjs",
     "verify:oss-baseline": "node scripts/verify-open-source-baseline.mjs",

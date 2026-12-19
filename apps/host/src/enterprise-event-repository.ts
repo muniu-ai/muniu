@@ -76,7 +76,7 @@ export function createEnterpriseEventRepository(options: { store: KernelStore; c
     async readCurrent<T extends JsonValue>(tenantId: string, project: (records: readonly EnterpriseRecord[]) => T): Promise<T> {
       if (typeof project !== 'function' || project.constructor.name === 'AsyncFunction') throw new EnterpriseError('CONSISTENT_READ_INVALID', 503);
       for (let attempt = 0; attempt < 8; attempt++) {
-        // Snapshot loading releases the tenant queue before entering the native transaction.
+        // Release the snapshot queue before entering the native read transaction.
         const snapshot = await repository.readSnapshot(tenantId);
         const evaluate = (): T => {
           const value: unknown = project(structuredClone(snapshot.records));

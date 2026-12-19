@@ -17,7 +17,8 @@ export async function dispatchEnterpriseProviders(options: {
   businessProviders?: EnterpriseProviderService;
 }): Promise<{ handled: false } | { handled: true; value: unknown }> {
   const { operationId, params, actor, input, key, businessProviders } = options;
-  if (!['initializeEnterpriseProvider', 'readEnterpriseProviderSnapshot', 'listEnterpriseProviderChanges', 'readEnterpriseProviderContent', 'createEnterpriseProviderAction', 'previewEnterpriseProviderAction', 'readEnterpriseProviderPackage', 'readEnterpriseProviderReceiptEvidence'].includes(operationId)) return { handled: false };
+  if (!['initializeEnterpriseProvider', 'readEnterpriseProviderSnapshot', 'listEnterpriseProviderChanges', 'readEnterpriseProviderContent', 'createEnterpriseProviderAction', 'previewEnterpriseProviderAction', 'readEnterpriseProviderPackage', 'readEnterpriseProviderReceiptEvidence', 'issueEnterpriseExpenseProjectGrant',
+    'readEnterpriseProjectExpensePreview', 'readEnterpriseSalesOrderBalance', 'issueEnterpriseOrderCancellationGrant', 'issueEnterpriseOrderAdditionGrant'].includes(operationId)) return { handled: false };
   if (!businessProviders) throw new EnterpriseError('PROVIDER_RUNTIME_UNCONFIGURED', 503);
   const workspaceId = params.workspaceId!;
   let value: unknown;
@@ -25,6 +26,11 @@ export async function dispatchEnterpriseProviders(options: {
     case 'initializeEnterpriseProvider': value = await businessProviders.initialize(actor, workspaceId, (input as Types['EnterpriseProviderInitialization']).expectedStreamVersion, key!); break;
     case 'createEnterpriseProviderAction': value = await businessProviders.createAction(actor, workspaceId, key!, input as Types['EnterpriseProviderActionCreate']); break;
     case 'previewEnterpriseProviderAction': value = await businessProviders.previewAction(actor, params.actionId!); break;
+    case 'issueEnterpriseExpenseProjectGrant': value = await businessProviders.issueExpenseProjectGrant(actor, workspaceId, input as Types['EnterpriseExpenseProjectCheck']); break;
+    case 'issueEnterpriseOrderCancellationGrant': value = await businessProviders.issueOrderCancellationGrant(actor, workspaceId, input as Types['EnterpriseSalesOrderCancellationCheck']); break;
+    case 'issueEnterpriseOrderAdditionGrant': value = await businessProviders.issueOrderAdditionGrant(actor, workspaceId, input as Types['EnterpriseSalesOrderAdditionCheck']); break;
+    case 'readEnterpriseProjectExpensePreview': value = await businessProviders.readSalesProjectExpensePreview(actor, workspaceId, input as Types['EnterpriseSalesProjectExpenseQuery']); break;
+    case 'readEnterpriseSalesOrderBalance': value = await businessProviders.readSalesOrderBalance(actor, workspaceId, input as Types['EnterpriseSalesOrderBalanceQuery']); break;
     default: {
       const provider = await businessProviders.forActor(actor, workspaceId), context = businessProviders.context(actor, workspaceId);
       if (operationId === 'readEnterpriseProviderSnapshot') {

@@ -80,7 +80,9 @@ export class EnterpriseProviderPreparation {
       const quote = await this.options.business.get(actor, context.workspaceId, 'quote_version', request.target.objectId, (request.target as BusinessObjectRef).streamVersion);
       const lines = quote.values.lines as unknown as readonly { title: string; quantity: number; unit: string; unitPriceMinor: number; totalMinor: number; scope: string; acceptanceCriteria: readonly string[] }[];
       const money = (minor: number) => (BigInt(minor) / 100n).toString() + '.' + (minor % 100).toString().padStart(2, '0');
-      const body = [...lines.map(line => line.title + '：' + line.quantity + line.unit + '，单价 ' + money(line.unitPriceMinor) + ' 元，金额 ' + money(line.totalMinor) + ' 元\n范围：' + line.scope + '\n验收条件：' + line.acceptanceCriteria.join('；')), '合计：人民币 ' + money(Number(quote.values.totalMinor)) + ' 元', '有效期：' + quote.values.validUntil].join('\n\n');
+      const body = [...lines.map(line => line.title + '：' + line.quantity + line.unit + '，单价 ' + money(line.unitPriceMinor) + ' 元，金额 ' + money(line.totalMinor) + ' 元\n范围：' + line.scope + '\n验收条件：' + line.acceptanceCriteria.join('；')),
+        ...(quote.values.discountMinor ? ['折前合计 ' + money(Number(quote.values.subtotalMinor)) + ' 元，优惠 ' + money(Number(quote.values.discountMinor)) + ' 元'] : []),
+        '合计：人民币 ' + money(Number(quote.values.totalMinor)) + ' 元', '有效期：' + quote.values.validUntil].join('\n\n');
       const rendered = await renderGoalExport(request.input.format, { title: '报价单', text: body, sourceLabel: '报价编号 ' + request.target.objectId + '，版本 ' + (request.target as BusinessObjectRef).streamVersion, accepted: false, statusLabel: '业务报价已批准；文件出包状态以系统回执为准', createdAt: this.options.now() });
       document = { bytesBase64: Buffer.from(rendered.bytes).toString('base64'), mediaType: rendered.mediaType, digest: createHash('sha256').update(rendered.bytes).digest('hex'), protectedContentRef: 'builtin-package:' + sha256(id) };
     }

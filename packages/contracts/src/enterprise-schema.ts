@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ENTERPRISE_PROVIDER_SCHEMAS } from './enterprise-providers-schema.js';
+import { ENTERPRISE_FEDERATION_SCHEMAS } from './enterprise-federation-schema.js';
+export { ENTERPRISE_PROVIDER_OPERATION_SCHEMAS } from './enterprise-federation-schema.js';
 import { ENTERPRISE_WORKFLOW_SCHEMAS } from './enterprise-workflows-schema.js';
 import { ENTERPRISE_ARTIFACT_SCHEMAS } from './enterprise-artifacts-schema.js';
 import { ENTERPRISE_KNOWLEDGE_SCHEMAS } from './enterprise-knowledge-schema.js';
@@ -9,6 +11,7 @@ import type { JsonObject } from './json.js';
 import { ENTERPRISE_BUSINESS_SCHEMAS } from './enterprise-business-schema.js';
 import { ENTERPRISE_BUSINESS_CAPABILITY_SCHEMAS } from './enterprise-business-capabilities-schema.js';
 import { ENTERPRISE_OBJECT_TYPES } from './enterprise-object-types.js';
+import { externalObjectReferenceSchema } from './enterprise-object-reference-schema.js';
 export { ENTERPRISE_OBJECT_TYPES } from './enterprise-object-types.js';
 import { ENTERPRISE_EXECUTION_SCHEMAS } from './enterprise-execution-schema.js';
 import { ENTERPRISE_ACCESS_SCHEMAS } from './enterprise-access-schema.js';
@@ -47,10 +50,10 @@ export const ENTERPRISE_SCHEMAS: Readonly<Record<string, JsonObject>> = {
   ...ENTERPRISE_ARTIFACT_SCHEMAS,
   ...ENTERPRISE_WORKFLOW_SCHEMAS,
   ...ENTERPRISE_PROVIDER_SCHEMAS,
+  ...ENTERPRISE_FEDERATION_SCHEMAS,
   EnterpriseGoalStatus: { type: 'string', enum: [...ENTERPRISE_GOAL_STATES] },
   BusinessObjectRef: object({ ...scope, objectType: enumeration(...ENTERPRISE_OBJECT_TYPES), objectId: text, streamVersion: version, digest }),
-  ExternalObjectRef: object({ ...scope, provider: text, objectType: enumeration(...ENTERPRISE_OBJECT_TYPES), objectId: text,
-    sourceVersion: text, digest, observedAt: timestamp, permissionRef: text }),
+  ExternalObjectRef: externalObjectReferenceSchema(),
   ProviderBinding: object({ ...aggregate, mode: enumeration('builtin', 'sales'), bindings: list(object({
     objectType: enumeration(...ENTERPRISE_OBJECT_TYPES), provider: text, allowedActions: list(actionKind),
     supportedPorts: { ...list(enumeration(...ENTERPRISE_PROVIDER_PORTS)), uniqueItems: true },
@@ -70,10 +73,10 @@ export const ENTERPRISE_SCHEMAS: Readonly<Record<string, JsonObject>> = {
     allowedFields: list(text), allowedDestinations: list(text), policyVersion: text, budget: ref('EnterpriseExecutionBudget'),
     validUntil: timestamp, commitmentDigest: digest }),
   PlanRevision: object({ ...scope, id: text, goalId: text, revision: version, authorityRevisionId: text, reason: text,
-    nodes: list(ref('TaskNode'), 1), inputRefs: list(ref('BusinessObjectRef')), budget: ref('EnterpriseExecutionBudget'),
+    nodes: list(ref('TaskNode'), 1), inputRefs: list(ref('EnterpriseProviderObjectReference')), budget: ref('EnterpriseExecutionBudget'),
     acceptanceCriteria: list(text, 1), createdAt: timestamp }),
   TaskNode: object({ id: text, dependsOn: { ...list(text), uniqueItems: true }, capabilityId: text, capabilityVersion: text,
-    modelBindingId: text, inputRefs: list(ref('BusinessObjectRef')), budget: ref('EnterpriseExecutionBudget'), acceptanceCriteria: list(text, 1),
+    modelBindingId: text, inputRefs: list(ref('EnterpriseProviderObjectReference')), budget: ref('EnterpriseExecutionBudget'), acceptanceCriteria: list(text, 1),
     effect: enumeration('read', 'draft', 'internal_write', 'formal_action') }, ['modelBindingId']),
   ActionIntent: object({ ...aggregate, operationKey: text, goalId: text, nodeId: text, attemptId: text, generation: integer,
     provider: text, action: actionKind, target: { oneOf: [ref('BusinessObjectRef'), ref('ExternalObjectRef')] },

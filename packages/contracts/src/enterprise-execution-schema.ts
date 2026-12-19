@@ -12,6 +12,13 @@ const policyFields = { id: text, responsiblePrincipalId: text, responsibilityId:
 export const ENTERPRISE_EXECUTION_SCHEMAS: Readonly<Record<string, JsonObject>> = {
     EnterpriseExecutionApprovalDecision: object({ expectedStreamVersion: positive, actionDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, decision: { type: 'string', enum: ['approve_once', 'deny'] } }),
     EnterpriseExecutionApprovalView: object({ ...scope, id: text, streamVersion: positive, actionId: text, actionDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, authorityRevisionId: text, status: { type: 'string', enum: ['pending', 'approved_once', 'denied', 'expired'] }, initiatedByPrincipalId: text, approvedByPrincipalId: text, origin: { type: 'string', enum: ['manual', 'policy'] }, policyId: text, policyVersion: positive, validUntil: timestamp, canDecide: { type: 'boolean' } }, ['approvedByPrincipalId', 'policyId', 'policyVersion']),
+    EnterpriseActionList: object({
+        actions: list(object({ id: text, streamVersion: positive, provider: text, action: capability, expiresAt: timestamp,
+            status: { type: 'string', enum: ['prepared', 'awaiting_approval', 'committed', 'needs_reconciliation', 'settled'] },
+            canDecide: { type: 'boolean' }, canReconcile: { type: 'boolean' }, canCancel: { type: 'boolean' },
+            cancelRequested: { type: 'boolean' } })),
+        hasMore: { type: 'boolean' },
+    }),
     EnterpriseActionView: object({ action: ref('ActionIntent'), executionId: text, executionStatus: { type: 'string' }, approval: ref('EnterpriseExecutionApprovalView'), receipt: ref('ActionReceipt'), cancelRequested: { type: 'boolean' }, localOutcome: { const: 'cancelled' } }, ['approval', 'receipt', 'localOutcome']),
     EnterpriseActionControl: object({ expectedStreamVersion: positive }),
     EnterpriseActionControlResult: object({ actionId: text, streamVersion: positive, status: { type: 'string', enum: ['prepared', 'awaiting_approval', 'committed', 'needs_reconciliation', 'settled'] }, cancelRequested: { type: 'boolean' }, localOutcome: { const: 'cancelled' } }, ['localOutcome']),

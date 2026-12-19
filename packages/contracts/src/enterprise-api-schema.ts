@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ENTERPRISE_SCHEMAS } from './enterprise-schema.js';
+export { ENTERPRISE_SALES_HTTP_OPERATIONS, ENTERPRISE_SALES_PREPARATION_HTTP_OPERATION, ENTERPRISE_SALES_EXECUTION_HTTP_OPERATIONS, createEnterpriseSalesOpenApiDocument } from './enterprise-sales-api-schema.js';
 import type { JsonObject } from './json.js';
+export const ENTERPRISE_SERVICE_HTTP_OPERATIONS = [
+  { id: 'checkFederatedProviderResource', method: 'post', path: '/v2/provider-connections/{connectionId}/resource-checks', body: 'EnterpriseProviderResourceCheckRequest', response: 'EnterpriseProviderResourceAccess', mutation: false, authentication: 'provider_service' },
+  { id: 'checkFederatedProviderRequest', method: 'post', path: '/v2/provider-connections/{connectionId}/request-checks', body: 'EnterpriseProviderRequestCheck', response: 'EnterpriseProviderRequestStatus', mutation: false, authentication: 'provider_service' },
+] as const;
 export const ENTERPRISE_HTTP_OPERATIONS = [
   { id: 'listEnterpriseLoginOrganizations', method: 'get', path: '/v2/auth/organizations', response: 'EnterpriseLoginDirectory', mutation: false },
   { id: 'getEnterpriseBusinessCapabilities', method: 'get', path: '/v2/workspaces/{workspaceId}/business-capabilities/{objectType}/{objectId}', response: 'EnterpriseBusinessCapabilities', mutation: false },
@@ -10,10 +15,15 @@ export const ENTERPRISE_HTTP_OPERATIONS = [
   { id: 'initializeEnterpriseProvider', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/initializations', body: 'EnterpriseProviderInitialization', response: 'ProviderBinding', mutation: true },
   { id: 'readEnterpriseProviderSnapshot', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/snapshots', body: 'EnterpriseProviderObjectReference', response: 'EnterpriseProviderSnapshot', mutation: false },
   { id: 'listEnterpriseProviderChanges', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/changes', body: 'EnterpriseProviderChangesQuery', response: 'EnterpriseProviderChanges', mutation: false },
-  { id: 'readEnterpriseProviderContent', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/content/reads', body: 'EnterpriseProviderContentQuery', response: 'EnterpriseBusinessObjectView', mutation: false },
+  { id: 'readEnterpriseProviderContent', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/content/reads', body: 'EnterpriseProviderContentQuery', response: 'EnterpriseProviderContentView', mutation: false },
   { id: 'createEnterpriseProviderAction', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/actions', body: 'EnterpriseProviderActionCreate', response: 'EnterpriseActionView', mutation: true },
   { id: 'previewEnterpriseProviderAction', method: 'get', path: '/v2/actions/{actionId}/preview', response: 'EnterpriseProviderActionPreview', mutation: false },
   { id: 'readEnterpriseProviderPackage', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/packages/reads', body: 'EnterpriseProviderContentQuery', response: 'EnterpriseProviderPackageContent', mutation: false },
+  { id: 'issueEnterpriseExpenseProjectGrant', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/expense-project-grants', body: 'EnterpriseExpenseProjectCheck', response: 'EnterpriseExpenseProjectGrant', mutation: false },
+  { id: 'readEnterpriseProjectExpensePreview', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/project-expenses/reads', body: 'EnterpriseSalesProjectExpenseQuery', response: 'EnterpriseSalesProjectExpensePreview', mutation: false },
+  { id: 'readEnterpriseSalesOrderBalance', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/order-balances/reads', body: 'EnterpriseSalesOrderBalanceQuery', response: 'EnterpriseSalesOrderBalance', mutation: false },
+  { id: 'issueEnterpriseOrderCancellationGrant', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/order-cancellation-grants', body: 'EnterpriseSalesOrderCancellationCheck', response: 'EnterpriseExpenseProjectGrant', mutation: false },
+  { id: 'issueEnterpriseOrderAdditionGrant', method: 'post', path: '/v2/workspaces/{workspaceId}/providers/order-addition-grants', body: 'EnterpriseSalesOrderAdditionCheck', response: 'EnterpriseExpenseProjectGrant', mutation: false },
   { id: 'snapshotEnterpriseBusinessFact', method: 'post', path: '/v2/workspaces/{workspaceId}/knowledge/business-snapshots', body: 'EnterpriseSourceScope', response: 'EnterpriseKnowledgeView', mutation: true },
   { id: 'materializeEnterpriseDecision', method: 'post', path: '/v2/artifacts/decision-materials', body: 'EnterpriseArtifactDecisionMaterial', response: 'EnterpriseKnowledgeView', mutation: true },
   { id: 'listEnterpriseWorkflows', method: 'get', path: '/v2/workspaces/{workspaceId}/workflows', response: 'EnterpriseWorkflowCatalog', mutation: false },
@@ -59,6 +69,7 @@ export const ENTERPRISE_HTTP_OPERATIONS = [
   { id:'writeExecutionPolicy',method:'post',path:'/v2/workspaces/{workspaceId}/execution-policies',body:'EnterpriseExecutionPolicyWrite',response:'EnterpriseExecutionPolicyView',mutation:true },
   { id:'acceptExecutionPolicy',method:'post',path:'/v2/workspaces/{workspaceId}/execution-policies/{policyId}/acceptances',body:'EnterpriseExecutionPolicyCommand',response:'EnterpriseExecutionPolicyView',mutation:true },
   { id:'revokeExecutionPolicy',method:'post',path:'/v2/workspaces/{workspaceId}/execution-policies/{policyId}/revocations',body:'EnterpriseExecutionPolicyCommand',response:'EnterpriseExecutionPolicyView',mutation:true },
+  { id:'listEnterpriseActions',method:'get',path:'/v2/workspaces/{workspaceId}/actions',response:'EnterpriseActionList',mutation:false },
   { id:'getEnterpriseAction',method:'get',path:'/v2/actions/{actionId}',response:'EnterpriseActionView',mutation:false },
   { id:'getEnterpriseExecutionApproval',method:'get',path:'/v2/approvals/{approvalId}',response:'EnterpriseExecutionApprovalView',mutation:false },
   { id:'decideEnterpriseExecutionApproval',method:'post',path:'/v2/approvals/{approvalId}/decisions',body:'EnterpriseExecutionApprovalDecision',response:'EnterpriseActionView',mutation:true },
@@ -84,6 +95,7 @@ export const ENTERPRISE_HTTP_OPERATIONS = [
   { id: 'revokeBusinessRole', method: 'post', path: '/v2/workspaces/{workspaceId}/role-grants/{grantId}/revocations', body: 'EnterpriseAccessRevoke', response: 'BusinessRoleGrantView', mutation: true },
   { id: 'revokeBusinessObject', method: 'post', path: '/v2/workspaces/{workspaceId}/object-grants/{grantId}/revocations', body: 'EnterpriseAccessRevoke', response: 'BusinessObjectGrantView', mutation: true },
   { id: 'enterpriseHealth', method: 'get', path: '/v2/health', response: 'EnterpriseHealthView', mutation: false },
+  { id: 'createEnterpriseCliGrant', method: 'post', path: '/v2/auth/cli-grants', body: 'EnterpriseCliGrantCreate', response: 'EnterpriseCliGrantView', mutation: true },
   { id: 'enterpriseSession', method: 'get', path: '/v2/auth/session', response: 'EnterpriseSessionView', mutation: false },
   { id: 'listOrganizations', method: 'get', path: '/v2/organizations', response: 'OrganizationList', mutation: false },
   { id: 'listEnterpriseWorkspaces', method: 'get', path: '/v2/workspaces', response: 'EnterpriseWorkspaceList', mutation: false },
@@ -93,15 +105,25 @@ export const ENTERPRISE_HTTP_OPERATIONS = [
   { id: 'acceptOrganizationInvitation', method: 'post', path: '/v2/organizations/{organizationId}/invitations/{memberId}/accept', body: 'OrganizationInvitationAccept', response: 'OrganizationMemberView', mutation: true },
   { id: 'commandOrganizationMember', method: 'post', path: '/v2/organizations/{organizationId}/members/{memberId}/commands', body: 'OrganizationMemberCommand', response: 'OrganizationMemberView', mutation: true },
 ] as const;
+// Narrower than the web session. Host still applies the original object, field and role checks.
+export const ENTERPRISE_CLI_OPERATIONS = {
+  inspect: ['enterpriseSession', 'listEnterpriseWorkspaces', 'listOrganizationMembers', 'getQuotaConfiguration',
+    'listEnterpriseActions', 'listOperatingGoals', 'getOperatingGoalControlState', 'getBusinessBalance', 'listEnterpriseWorkflows'],
+  manage: ['createEnterpriseWorkspace', 'commandOrganizationMember', 'submitOperatingRequest', 'controlOperatingGoal'],
+} as const;
+
 export function createEnterpriseOpenApiDocument(): JsonObject {
   const paths: Record<string, Record<string, JsonObject>> = {};
   const failure = (description: string): JsonObject => ({ description, content: { 'application/json': { schema: { $ref: '#/components/schemas/EnterpriseApiError' } } } });
-  for (const op of ENTERPRISE_HTTP_OPERATIONS) {
+  for (const op of [...ENTERPRISE_HTTP_OPERATIONS, ...ENTERPRISE_SERVICE_HTTP_OPERATIONS]) {
     const parameters: JsonObject[] = [...op.path.matchAll(/\{([^}]+)\}/gu)].map(match => ({ in: 'path', name: match[1]!, required: true, schema: { type: 'string', minLength: 1 } }));
-    if (op.method === 'post') for (const name of op.mutation ? ['Idempotency-Key', 'X-CSRF-Token'] : ['X-CSRF-Token']) parameters.push({ in: 'header', name, required: true, schema: { type: 'string', minLength: 1 } });
+    const service = 'authentication' in op && op.authentication === 'provider_service';
+    if (op.method === 'post') for (const name of service ? ['Authorization'] : op.mutation ? ['Idempotency-Key', 'X-CSRF-Token'] : ['X-CSRF-Token']) parameters.push({ in: 'header', name, required: true, schema: { type: 'string', minLength: 1 } });
     const status = op.id === 'createEnterpriseWorkspace' || op.id === 'inviteOrganizationMember' ? '201' : '200';
     paths[op.path] ??= {};
-    paths[op.path]![op.method] = { operationId: op.id, parameters,
+    const cli = [...ENTERPRISE_CLI_OPERATIONS.inspect, ...ENTERPRISE_CLI_OPERATIONS.manage].some(id => id === op.id);
+    paths[op.path]![op.method] = { operationId: op.id, parameters, ...(service ? { security: [{ providerServiceSignature: [] }] }
+      : cli ? { security: [{ enterpriseBrowserSession: [] }, { enterpriseCliSession: [] }] } : {}),
       ...('body' in op ? { requestBody: { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${op.body}` } } } } } : {}),
       responses: { [status]: { description: '成功', content: { 'application/json': { schema: { type: 'object', additionalProperties: false,
         required: ['data', 'traceId'], properties: { data: { $ref: `#/components/schemas/${op.response}` }, traceId: { type: 'string' } } } } } },
@@ -115,5 +137,9 @@ export function createEnterpriseOpenApiDocument(): JsonObject {
     responses: { '303': { description: '设置 HttpOnly 会话并返回工作台' }, '401': { description: '登录校验失败' } } } };
   paths['/v2/auth/logout'] = { post: { operationId: 'enterpriseLogout', parameters: [{ in: 'header', name: 'X-CSRF-Token', required: true, schema: { type: 'string' } }],
     responses: { '204': { description: '会话已撤销' }, '403': { description: '跨站防护拒绝' } } } };
-  return { openapi: '3.1.0', info: { title: 'Muniu Enterprise API', version: '0.2.0' }, paths, components: { schemas: ENTERPRISE_SCHEMAS as JsonObject } };
+  return { openapi: '3.1.0', info: { title: 'Muniu Enterprise API', version: '0.2.0' }, paths, components: { schemas: ENTERPRISE_SCHEMAS as JsonObject,
+    securitySchemes: {
+      enterpriseBrowserSession: { type: 'apiKey', in: 'cookie', name: '__Host-mn-enterprise-session' },
+      enterpriseCliSession: { type: 'http', scheme: 'bearer', bearerFormat: 'mncli1' },
+      providerServiceSignature: { type: 'http', scheme: 'bearer', bearerFormat: 'muniu-provider-verification+jwt' } } } };
 }

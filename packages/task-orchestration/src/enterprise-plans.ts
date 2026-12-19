@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { canonicalJson, parseEnterpriseContract, type BusinessObjectRef, type EnterpriseExecutionBudget, type PlanRevision, type TaskNode } from '@mn/contracts';
+import { canonicalJson, enterpriseObjectIdentity, parseEnterpriseContract, type EnterpriseProviderObjectReference, type EnterpriseExecutionBudget, type PlanRevision, type TaskNode } from '@mn/contracts';
 export class EnterprisePlanError extends Error { constructor(readonly code: string) { super(code); this.name = 'EnterprisePlanError'; } }
 export interface EnterpriseNodeAttempt {
   readonly node: TaskNode;
@@ -9,7 +9,7 @@ export interface EnterpriseNodeAttempt {
 }
 export interface EnterprisePlanContext {
   readonly tenantId: string; readonly workspaceId: string; readonly goalId: string; readonly authorityRevisionId: string;
-  readonly inputRefs: readonly BusinessObjectRef[]; readonly budget: EnterpriseExecutionBudget; readonly acceptanceCriteria: readonly string[];
+  readonly inputRefs: readonly EnterpriseProviderObjectReference[]; readonly budget: EnterpriseExecutionBudget; readonly acceptanceCriteria: readonly string[];
   readonly capabilities: readonly { readonly id: string; readonly version: string; readonly effect: TaskNode['effect']; readonly modelRequired: boolean }[];
   readonly modelBindingIds: readonly string[]; readonly now: string;
   readonly limits: { readonly parallelNodes: number; readonly totalNodes: number; readonly totalAttempts: number; readonly automaticReplans: number };
@@ -27,8 +27,8 @@ export function validateEnterprisePlan(raw: PlanRevision, context: EnterprisePla
   let plan: PlanRevision;
   try { plan = parseEnterpriseContract('PlanRevision', raw); } catch { return fail('PLAN_INVALID'); }
   if (!Number.isFinite(Date.parse(context.now)) || Date.parse(plan.budget.deadline) <= Date.parse(context.now)) fail('PLAN_EXPIRED');
-  const identity = (r: BusinessObjectRef) => canonicalJson([r.tenantId, r.workspaceId, r.objectType, r.objectId]);
-  const permitted = (r: BusinessObjectRef) => context.inputRefs.some(a => equal(a, r));
+  const identity = (r: EnterpriseProviderObjectReference) => canonicalJson(enterpriseObjectIdentity(r));
+  const permitted = (r: EnterpriseProviderObjectReference) => context.inputRefs.some(a => equal(a, r));
   if (plan.tenantId !== context.tenantId || plan.workspaceId !== context.workspaceId || plan.goalId !== context.goalId || plan.authorityRevisionId !== context.authorityRevisionId
     || !within(plan.budget, context.budget) || !equal(plan.acceptanceCriteria, context.acceptanceCriteria) || plan.inputRefs.some(r => !permitted(r))) fail('PLAN_AUTHORITY_EXPANSION');
   if (context.automatic && context.automaticReplans >= context.limits.automaticReplans) fail('PLAN_REPLAN_LIMIT');

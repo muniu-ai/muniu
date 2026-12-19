@@ -16,7 +16,7 @@ export interface EnterpriseWorkspace { readonly id: string; readonly tenantId: s
 interface Receipt { readonly requestDigest: string; readonly response: unknown; }
 export interface IdentityState {
   organization?: Organization;
-  readonly sessions: Map<string, { principalId: string; sessionEpoch: number; expiresAt: string; revoked: boolean }>;
+  readonly sessions: Map<string, { principalId: string; sessionEpoch: number; expiresAt: string; revoked: boolean; cli?: { parentId: string } }>;
   readonly members: Map<string, OrganizationMember>;
   readonly workspaces: Map<string, EnterpriseWorkspace>;
   readonly receipts: Map<string, Receipt>;
@@ -62,6 +62,12 @@ export function requireActor(state: IdentityState, actor: EnterpriseActor, invit
     const session = state.sessions.get(actor.sessionId);
     if (!session || session.revoked || session.principalId !== actor.principalId || session.sessionEpoch !== actor.sessionEpoch
       || !Number.isFinite(Date.parse(session.expiresAt)) || Date.parse(session.expiresAt) <= Date.parse(now)) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
+    if (session.cli) {
+      const parent = state.sessions.get(session.cli.parentId);
+      if (!parent || parent.cli || parent.revoked || parent.sessionEpoch !== actor.sessionEpoch || parent.principalId !== actor.principalId
+        || !Number.isFinite(Date.parse(parent.expiresAt)) || Date.parse(parent.expiresAt) <= Date.parse(now))
+        throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
+    }
   }
   const member = state.members.get(actor.principalId);
   if (!member || member.tenantId !== actor.tenantId || (member.status !== 'active' && !(invited && member.status === 'invited'))) throw new EnterpriseError('MEMBER_UNAVAILABLE');

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Report fixed milestones only. Never forward raw cluster or application logs."""
+import json
+import re
+import subprocess
+import sys
+
+checks = {
+    'idle-transaction': '空闲事务在 20 秒后回滚并释放租户锁',
+    'sandbox': '"kindSandboxProbe":"passed"',
+    'no-token': '"tokenMounted":false',
+    'no-api': '"kubernetesApiReachable":false',
+    'authoritative-gate': '"kindAuthoritativeGate":"passed"',
+    'two-hosts': '"hosts":2',
+    'two-workers': '"workers":2',
+    'stale-lease-rejected': '"fencing":"stale-rejected"',
+    'rpo-zero': '"rpo":0',
+    'enterprise-failover': '"kindEnterpriseV2":"passed"',
+    'production-coding': '"kindProductionCoding":"passed"',
+    'kind': 'Kind v2 验证通过',
+}
+progress = {
+    'app-build': 'node:22.19.0-bookworm-slim',
+    'fixture-build': 'golang:1.24.2-bookworm',
+    'cluster': 'Creating cluster',
+    'stream-import': '已核对镜像',
+    'network': 'calico-node" successfully rolled out',
+    'postgres': 'muniu-kind-postgres" successfully rolled out',
+    'minio': 'muniu-kind-minio" successfully rolled out',
+    'vault': 'muniu-kind-vault" successfully rolled out',
+    'host': 'muniu-host" successfully rolled out',
+    'worker': 'muniu-worker" successfully rolled out',
+}
+errors = ('out of memory', 'oomkilled', 'killed', 'evicted', 'disk pressure', 'no space left',
+          'imagepullbackoff', 'errimagepull', 'crashloopbackoff', 'timed out', 'timeout',
+          'connection refused', 'not found', 'assertionerror', 'too many requests', 'forbidden',
+          'checksum mismatch', 'failed to solve', 'failed to resolve', 'permission denied',
+          'unauthorized', 'bad gateway', 'unable to connect', 'missing', 'digest', '429 too many',
+          '内存或磁盘保护', '拒绝启动', '内存上限未生效', '节点归属不匹配', '不可用', '超时')
+job = subprocess.Popen(['npm', 'run', 'verify:kind:isolated'], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+seen = set()
+diagnostics = set()
+for line in job.stdout:
+    for name, indicator in {**progress, **checks}.items():
+        if name not in seen and indicator in line:
+            seen.add(name)
+            print(name, flush=True)
+    if line.startswith('{"gate":'):
+        result = json.loads(line)
+        peak = result.get('hostPeakMiB')
+        if (result.get('gate') == 'verify:kind' and result.get('result') == 'passed'
+                and result.get('cleanedUp') is True and isinstance(peak, int) and 0 < peak <= 800
+                and result.get('nodeLimitMiB') == 2880 and result.get('probeLimitMiB') == 192):
+            seen.add('cleanup')
+            print('Cleanup OK. Peak host process tree MiB', peak, flush=True)
+    if re.search(r'fail|error|killed|timed out|denied|rejected|失败|超时|保护|拒绝|未生效|不匹配|^ +at ', line, re.I):
+        diagnostics.update(x for x in errors if x in line.lower())
+        diagnostics.update(re.findall(r'(?:scripts/[\w/-]{1,65}\.mjs:\d+|error TS\d+|exit code: \d+|[A-Z_]{2,24}Error|HTTP [45]\d\d)', line, re.ASCII))
+status = job.wait()
+missing = (set(checks) | {'cleanup'}) - seen
+if status or missing:
+    print('exit', status, 'missing', sorted(missing), 'diagnostics', sorted(diagnostics)[:30])
+    sys.exit(status or 1)
+print('All isolated Kind proofs passed')

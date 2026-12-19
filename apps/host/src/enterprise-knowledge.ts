@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { renderGoalExport } from './goal-export-renderer.js';
 import { randomBytes } from 'node:crypto';
-import { parseEnterpriseContract, type BusinessObjectRef, type EvidenceRef, type EnterpriseContractTypes, type JsonObject } from '@mn/contracts';
+import { parseEnterpriseContract, type BusinessObjectRef, type EnterpriseProviderObjectReference, type EvidenceRef, type EnterpriseContractTypes, type JsonObject } from '@mn/contracts';
 import { PROTECTED_PAYLOAD_KEY_NAMESPACE, sha256, type KernelTransaction } from '@mn/kernel';
 import { EnterpriseError, resolveObjectAccess, type EnterpriseActor, type FieldClass, type ObjectAccessDescriptor } from '@mn/enterprise-services';
 import { storeProtectedJson, readProtectedJson, type ContentAddressedStorage, type KeyProvider, type ProtectedJsonKeyRecordV1 } from '@mn/storage';
@@ -71,7 +71,9 @@ export class EnterpriseKnowledgeService {
     this.operating.sources(tx, actor, version.workspaceId, version.bindings);
     } finally { active.delete(version.id); if (!active.size) this.activeReads.delete(tx); }
   }
-  private require(tx: KernelTransaction, reference: BusinessObjectRef): KnowledgeVersion {
+  private require(tx: KernelTransaction, reference: EnterpriseProviderObjectReference): KnowledgeVersion {
+    if ('provider' in reference) throw new EnterpriseError('PROVIDER_NOT_RESPONSIBLE', 409);
+    parseEnterpriseContract('BusinessObjectRef', reference);
     const version = tx.getProjection<KnowledgeVersion>(KNOWLEDGE_VERSION, reference.objectId);
     if (!version || sha256(version.reference) !== sha256(reference)) throw new EnterpriseError('KNOWLEDGE_NOT_FOUND', 404);
     return version;

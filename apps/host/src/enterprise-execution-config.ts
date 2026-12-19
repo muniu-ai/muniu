@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomBytes } from 'node:crypto';
-import { canonicalJson, parseEnterpriseContract, type BusinessObjectRef, type EnterpriseContractTypes, type JsonObject, type ProviderBinding } from '@mn/contracts';
+import { canonicalJson, parseEnterpriseContract, type EnterpriseProviderObjectReference, type EnterpriseContractTypes, type JsonObject, type ProviderBinding } from '@mn/contracts';
 import { BusinessDomainError, businessDigest, businessObjectKey, reduceBusinessEvents, type BusinessObject } from '@mn/plugin-business';
 import { EnterpriseError, reduceIdentityEvents, requireActor, resolveObjectAccess, reduceAccessEvents, type EnterpriseActor, type EnterpriseRecord, type EnterpriseRepository } from '@mn/enterprise-services';
 import { enterpriseBusinessFacts, businessAccessDescriptor, assertBusinessSourceClosure } from './enterprise-business.js';
@@ -35,7 +35,9 @@ export function executionConfiguration(records: readonly EnterpriseRecord[], wor
     }
     return { settings, binding, policies };
 }
-export function executionBusinessObject(records: readonly EnterpriseRecord[], reference: BusinessObjectRef, exact = true): BusinessObject {
+export function executionBusinessObject(records: readonly EnterpriseRecord[], reference: EnterpriseProviderObjectReference, exact = true): BusinessObject {
+    if ('provider' in reference) throw new EnterpriseError('PROVIDER_NOT_RESPONSIBLE', 409);
+    parseEnterpriseContract('BusinessObjectRef', reference);
     const object = reduceBusinessEvents(enterpriseBusinessFacts(records, reference.tenantId, reference.workspaceId)).objects.get(businessObjectKey(reference.objectType, reference.objectId));
     if (!object)
         throw new EnterpriseError('OBJECT_NOT_FOUND', 404);

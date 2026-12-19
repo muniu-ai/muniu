@@ -10,7 +10,7 @@ const amount = object({ tokens: positive, costMinorUnits: { type: 'string', patt
 const sources = list(ref('EnterpriseSourceScope'), 1);
 const policy = { id: text, responsiblePrincipalId: text, sourceIds: list(text, 1), eventTypes: list(text, 1), sources, mode: { type: 'string', enum: ['observe', 'execute'] }, validUntil: timestamp, evaluation: amount, notification: { type: 'string', enum: ['none', 'source'] }, work: ref('EnterpriseGoalSpec'), intervalMinutes: { type: 'integer', minimum: 1, maximum: 525600 } };
 export const ENTERPRISE_OPERATING_SCHEMAS: Readonly<Record<string, JsonObject>> = {
-  EnterpriseSourceScope: object({ reference: ref('BusinessObjectRef'), fields: list(text, 1) }),
+  EnterpriseSourceScope: object({ reference: ref('EnterpriseProviderObjectReference'), fields: list(text, 1) }),
   EnterpriseOperatingPolicyWrite: object({ expectedStreamVersion: count, ...policy }, ['intervalMinutes', 'work']),
   EnterpriseOperatingPolicyView: object({ tenantId: text, workspaceId: text, streamVersion: positive, ...policy, status: { type: 'string', enum: ['awaiting_acceptance', 'active', 'paused', 'closed'] }, reasonCode: text }, ['intervalMinutes', 'reasonCode', 'work']),
   EnterpriseOperatingPolicyControl: object({ expectedStreamVersion: positive, command: { type: 'string', enum: ['accept', 'pause', 'close'] } }),

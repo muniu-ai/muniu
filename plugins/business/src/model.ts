@@ -38,6 +38,32 @@ export interface BusinessCommandContext {
     readonly revisionSalt: string;
     readonly assertCurrent: (requirement: BusinessPermissionRequirement) => void;
     readonly assertEvidence: (evidence: EvidenceRef, subject: BusinessObjectRef) => void;
+    /** Supplied only by Host after a current Sales read for the same actor and exact external reference. */
+    readonly verifiedDeliveryScope?: {
+        readonly order: EnterpriseContractTypes['ExternalObjectRef'];
+        readonly scope: EnterpriseContractTypes['EnterpriseSalesOrderDeliveryScope'];
+    };
+    /** Current Sales payment facts verified by Host for this actor; no Native mutation is authorized by these facts. */
+    readonly verifiedSalesPayment?: EnterpriseContractTypes['EnterpriseSalesPaymentChangeFacts'];
+    /** Complete current expense snapshot and its stable cost-basis digest, verified by Host for this actor. */
+    readonly verifiedSalesCosts?: {
+        readonly snapshot: EnterpriseContractTypes['EnterpriseSalesProjectExpenseSnapshot'];
+        readonly digest: string;
+    };
+    /** Native balance access and, for a cost target, expense access checked by Host. */
+    readonly verifiedSalesObjective?: {
+        readonly balance: EnterpriseContractTypes['EnterpriseSalesOrderBalance'];
+        readonly costsVerified: boolean;
+    };
+    readonly verifiedSalesReview?: {
+        readonly closing: EnterpriseContractTypes['EnterpriseSalesOrderBalance'];
+        readonly opening: EnterpriseContractTypes['EnterpriseSalesOrderBalance'];
+        readonly costs?: {
+            readonly snapshot: EnterpriseContractTypes['EnterpriseSalesProjectExpenseSnapshot'];
+            readonly digest: string;
+            readonly summary: EnterpriseContractTypes['EnterpriseProjectCosts']['values'];
+        };
+    };
 }
 export interface QuoteLine {
     readonly id: string;

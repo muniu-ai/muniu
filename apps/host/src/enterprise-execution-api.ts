@@ -36,11 +36,13 @@ export async function dispatchEnterpriseExecution(options: {
             value = await configuration.revokePolicy(actor, params.workspaceId!, params.policyId!, (input as EnterpriseContractTypes['EnterpriseExecutionPolicyCommand']).expectedStreamVersion, key!);
             break;
         default: {
-            if (!['getEnterpriseAction', 'getEnterpriseExecutionApproval', 'decideEnterpriseExecutionApproval', 'cancelEnterpriseAction', 'reconcileEnterpriseAction'].includes(operationId))
+            if (!['listEnterpriseActions', 'getEnterpriseAction', 'getEnterpriseExecutionApproval', 'decideEnterpriseExecutionApproval', 'cancelEnterpriseAction', 'reconcileEnterpriseAction'].includes(operationId))
                 return { handled: false };
             const runtime = options.runtime;
             if (!runtime)
                 throw new EnterpriseError('EXECUTION_RUNTIME_UNCONFIGURED', 503);
+            if (operationId === 'listEnterpriseActions')
+                value = await runtime.listActions(actor, params.workspaceId!);
             if (operationId === 'getEnterpriseAction')
                 value = await runtime.view(actor, params.actionId!);
             if (operationId === 'getEnterpriseExecutionApproval')

@@ -16,12 +16,15 @@ import { EnterpriseExecutionConfigurationService } from './enterprise-execution-
 import type { EnterpriseExecutionRuntime } from './enterprise-execution-runtime.js';
 import { dispatchEnterpriseExecution } from './enterprise-execution-api.js';
 import { dispatchEnterpriseProviders } from './enterprise-providers-api.js';
+import { dispatchEnterpriseFederation } from './enterprise-federation-api.js';
+import type { EnterpriseProviderRequestRegistry } from './enterprise-provider-request-registry.js';
 import type { EnterpriseProviderService } from './enterprise-provider-service.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
+import { ENTERPRISE_CLI_OPERATIONS } from '@mn/contracts/enterprise-client';
 import { ENTERPRISE_HTTP_OPERATIONS, createEnterpriseOpenApiDocument } from '@mn/contracts';
 import { parseEnterpriseContract, canonicalJson, type EnterpriseContractTypes } from '@mn/contracts';
-import { BrowserAuthService, EnterpriseError, EnterpriseIdentityService, EnterprisePermissionService, EnterpriseQuotaService, equalOpaque, opaqueHash, type EnterpriseRepository } from '@mn/enterprise-services';
+import { BrowserAuthService, EnterpriseError, EnterpriseIdentityService, EnterprisePermissionService, EnterpriseQuotaService, equalOpaque, opaqueHash, type EnterpriseActor, type EnterpriseRepository } from '@mn/enterprise-services';
 import { EnterpriseBusinessService } from './enterprise-business.js';
 import { dispatchEnterpriseBusiness } from './enterprise-business-api.js';
 import { dispatchEnterpriseAccess } from './enterprise-access-api.js';
@@ -38,6 +41,7 @@ export interface EnterpriseHostOptions {
   readonly evaluation?: EnterpriseEvaluationRuntime;
   readonly executionRuntime?: EnterpriseExecutionRuntime;
   readonly businessProviders?: EnterpriseProviderService;
+  readonly federation?: EnterpriseProviderRequestRegistry;
   readonly repository: EnterpriseRepository;
   readonly origin: string;
   readonly profile: 'development' | 'hosted';
@@ -62,6 +66,7 @@ function cookieValue(request: Request, name: string): string | undefined {
   return found[0]?.slice(name.length + 1);
 }
 const requestBodyLimit = (path: string) => {
+  if (/^\/v2\/provider-connections\/[^/]+\/(?:resource|request)-checks$/u.test(path)) return 65536;
   if (/^\/v2\/workspaces\/[^/]+\/knowledge$/u.test(path)) return 13 * 1024 * 1024;
   if (/^\/v2\/workspaces\/[^/]+\/workflows\/versions$/u.test(path) || /^\/v2\/artifacts\/[^/]+\/experiences$/u.test(path)) return 1024 * 1024;
   if (/^\/v2\/workspaces\/[^/]+\/(business\/commands|business-command-checks|goals)$/u.test(path) || /^\/v2\/goals\/[^/]+\/(plans|scope-revisions)$/u.test(path) || /^\/v2\/artifacts\/[^/]+\/acceptances$/u.test(path)) return 262144;
@@ -105,7 +110,28 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
   const loginName = secure ? '__Host-mn-enterprise-login' : 'mn-enterprise-dev-login';
   const cookie = (name: string, value: string, age: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
   const identity = new EnterpriseIdentityService(options), auth = new BrowserAuthService(options), permissions = new EnterprisePermissionService(options), quotas = new EnterpriseQuotaService(options);
-  const business = new EnterpriseBusinessService(options);
+  const business = new EnterpriseBusinessService({ ...options,
+    ...(typeof options.businessProviders?.readCurrentSalesOrder === 'function'
+      ? { readCurrentSalesOrder: (actor: EnterpriseActor, workspaceId: string, reference: EnterpriseContractTypes['EnterpriseProviderCurrentOrderQuery']['reference']) => options.businessProviders!.readCurrentSalesOrder(actor, workspaceId, reference) } : {}),
+    ...(typeof options.businessProviders?.readCurrentSalesFinancial === 'function'
+      ? { readCurrentSalesFinancial: (actor: EnterpriseActor, workspaceId: string, reference: EnterpriseContractTypes['EnterpriseProviderCurrentFinancialQuery']['reference']) => options.businessProviders!.readCurrentSalesFinancial(actor, workspaceId, reference) } : {}),
+    ...(typeof options.businessProviders?.readSalesProjectExpensePreview === 'function'
+      ? { readSalesProjectExpensePreview: (actor: EnterpriseActor, workspaceId: string, input: EnterpriseContractTypes['EnterpriseSalesProjectExpenseQuery']) => options.businessProviders!.readSalesProjectExpensePreview(actor, workspaceId, input) } : {}),
+    ...(typeof options.businessProviders?.readSalesOrderBalance === 'function'
+      ? { readSalesOrderBalance: (actor: EnterpriseActor, workspaceId: string, input: EnterpriseContractTypes['EnterpriseSalesOrderBalanceQuery']) => options.businessProviders!.readSalesOrderBalance(actor, workspaceId, input) } : {}),
+  });
+  if (options.operating && options.businessProviders) {
+    const providers = options.businessProviders;
+    options.operating.configureSalesObservationReader(async (actor, reference) => {
+      const provider = await providers.forActor(actor, reference.workspaceId), context = providers.context(actor, reference.workspaceId);
+      const snapshot = await provider.readSnapshot(reference, context);
+      if (snapshot.status !== 'supported') throw new EnterpriseError('PROVIDER_CAPABILITY_UNAVAILABLE', 409);
+      if (canonicalJson(snapshot.value.objectRef) !== canonicalJson(reference)) throw new EnterpriseError('SOURCE_VERSION_CONFLICT', 409);
+      const content = await provider.readContent(snapshot.value.protectedContentRef, context);
+      if (canonicalJson(content.reference) !== canonicalJson(reference)) throw new EnterpriseError('SOURCE_VERSION_CONFLICT', 409);
+      return content;
+    });
+  }
   const executionConfiguration = new EnterpriseExecutionConfigurationService(options);
   const oidc = createEnterpriseOidc({ providers: options.providers, redirectUri: `${options.origin}/v2/auth/callback`, development: options.profile === 'development' });
   const headers = () => new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
@@ -132,7 +158,16 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
       if (request.method === 'GET' && url.pathname === '/v2/openapi.json') {
         const h = headers(); h.set('Content-Type', 'application/json'); return new Response(JSON.stringify(createEnterpriseOpenApiDocument()), { headers: h });
       }
-      if (request.method === 'GET' && url.pathname === '/v2/health') return reply({ status: 'healthy', profile: options.profile }, 200, traceId, 'EnterpriseHealthView');
+      if (request.method === 'GET' && url.pathname === '/v2/health') {
+        const result = reply({ status: 'healthy', profile: options.profile }, 200, traceId, 'EnterpriseHealthView');
+        const source = request.headers.get('origin');
+        const localTest = options.profile === 'development' && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/u.test(source ?? '');
+        if (source && (source === 'tauri://localhost' || localTest) && !request.headers.has('cookie') && !request.headers.has('authorization')) {
+          result.headers.set('Access-Control-Allow-Origin', source);
+          result.headers.set('Vary', 'Origin');
+        }
+        return result;
+      }
       if (request.method === 'GET' && url.pathname === '/v2/auth/login') {
         const tenantId = url.searchParams.get('organizationId');
         if (!tenantId || [...url.searchParams.keys()].some(key => !['organizationId', 'returnTo'].includes(key))
@@ -161,14 +196,22 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
         return new Response(null, { status: 303, headers: h });
       }
       if (!['GET', 'POST'].includes(request.method)) throw new EnterpriseError('ROUTE_NOT_FOUND', 404);
+      const federation = await dispatchEnterpriseFederation({ request, readBody: body, federation: options.federation });
+      if (federation.handled) return reply(federation.value, 200, traceId, federation.response);
       if (request.method === 'POST') requireOrigin(request);
-      const rawSession = cookieValue(request, sessionName);
+      const browserToken = cookieValue(request, sessionName);
+      const authorization = request.headers.get('authorization');
+      const cliToken = /^Bearer mncli1\.([A-Za-z0-9_-]{1,1024})$/u.exec(authorization ?? '')?.[1];
+      if (authorization !== null && (!cliToken || browserToken !== undefined)) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
+      const rawSession = cliToken ?? browserToken;
       if (!rawSession) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
       const decoded = decodeCookie(rawSession, ['tenantId', 'token']);
-      const current = await auth.resolveSession(decoded.tenantId!, decoded.token!);
+      if (cliToken && !/^[A-Za-z0-9_-]{43}$/u.test(decoded.token!)) throw new EnterpriseError('AUTHENTICATION_REQUIRED', 401);
+      const opaqueToken = cliToken ? 'mn-cli-v1:' + decoded.token! : decoded.token!;
+      const current = await auth.resolveSession(decoded.tenantId!, opaqueToken, cliToken ? options.origin : undefined);
       if (request.method === 'POST' && !equalOpaque(request.headers.get('x-csrf-token') ?? '', current.session.csrfToken)) throw new EnterpriseError('CSRF_TOKEN_REJECTED');
       if (request.method === 'POST' && url.pathname === '/v2/auth/logout') {
-        await auth.logout(decoded.tenantId!, decoded.token!); const h = headers(); h.append('Set-Cookie', cookie(sessionName, '', 0));
+        await auth.logout(decoded.tenantId!, opaqueToken); const h = headers(); h.append('Set-Cookie', cookie(sessionName, '', 0));
         return new Response(null, { status: 204, headers: h });
       }
       const matched = ENTERPRISE_HTTP_OPERATIONS.map(operation => ({ operation,
@@ -177,6 +220,11 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
       if (!matched) throw new EnterpriseError('ROUTE_NOT_FOUND', 404);
       if (url.search) throw new EnterpriseError('INVALID_QUERY', 400);
       const op = matched.operation;
+      if (current.session.cli) {
+        const allowed = current.session.cli.access === 'manage'
+          ? [...ENTERPRISE_CLI_OPERATIONS.inspect, ...ENTERPRISE_CLI_OPERATIONS.manage] : ENTERPRISE_CLI_OPERATIONS.inspect;
+        if (!allowed.some(id => id === op.id)) throw new EnterpriseError('CLI_SCOPE_DENIED', 403);
+      }
       const params: Record<string, string> = {};
       try { [...op.path.matchAll(/\{([^}]+)\}/gu)].forEach((part, i) => { params[part[1]!] = decodeURIComponent(matched.match![i + 1]!); }); }
       catch { throw new EnterpriseError('INVALID_PATH', 400); }
@@ -184,6 +232,13 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
       const key = request.headers.get('idempotency-key')?.trim();
       if (op.mutation && (!key || key.length > 200)) throw new EnterpriseError('IDEMPOTENCY_KEY_REQUIRED', 400);
       const input = 'body' in op ? parse(op.body, await body(request)) : undefined;
+      if (current.session.cli && op.id === 'commandOrganizationMember'
+        && !['activate', 'disable'].includes((input as EnterpriseContractTypes['OrganizationMemberCommand']).type))
+        throw new EnterpriseError('CLI_SCOPE_DENIED', 403);
+      if (op.id === 'createEnterpriseCliGrant') {
+        const grant = await auth.grantCli(current.actor, options.origin, key!, input as EnterpriseContractTypes['EnterpriseCliGrantCreate']);
+        return reply(grant, 200, traceId, op.response);
+      }
       const access = await dispatchEnterpriseAccess({ operationId: op.id, params, input, actor: current.actor, key, permissions, quotas });
       if (access.handled) return reply(access.value, 200, traceId, op.response);
       const businessResult = await dispatchEnterpriseBusiness({ operationId: op.id, params, input, actor: current.actor, key, business });

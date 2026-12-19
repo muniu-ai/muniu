@@ -86,7 +86,7 @@ export async function isolatePdfExtraction(bytes: Uint8Array, limits: DocumentEx
         env: { TZ: "UTC", ...(packaged ? { PKG_EXECPATH: "PKG_INVOKE_NODEJS" } : {}) }, stdio: ["pipe", "pipe", "ignore"],
       });
       let error: DocumentExtractionError | undefined;
-      let size = 0; const chunks: Buffer[] = []; let polling = false; let closed = false;
+      let size = 0; const chunks: Buffer[] = []; let polling = false; let closed = false; let inputSent = false;
       const stop = (code: string, message: string) => {
         error ??= new DocumentExtractionError(code, message);
         if (!closed) child.kill("SIGKILL");
@@ -106,7 +106,16 @@ export async function isolatePdfExtraction(bytes: Uint8Array, limits: DocumentEx
             const reason = typeof detail === 'string' && /^[A-Z_]{1,64}$/u.test(detail) ? detail : 'INVALID_RSS';
             stop("PDF_ISOLATION_UNAVAILABLE", "无法核对 PDF 解析进程的内存限制（" + reason + "）"); return;
           }
-          if (Number(stdout.trim()) * 1024 > limits.pdfRssMiB * 1024 * 1024) stop("DOCUMENT_LIMIT", "PDF 解析超过内存限制");
+          const rssKiB = Number(stdout.trim());
+          if (rssKiB === 0) return;
+          if (rssKiB * 1024 > limits.pdfRssMiB * 1024 * 1024) {
+            stop("DOCUMENT_LIMIT", "PDF 解析超过内存限制");
+            return;
+          }
+          if (!inputSent) {
+            inputSent = true;
+            child.stdin.end(bytes);
+          }
         };
         if (process.platform === "linux") {
           const pid = child.pid;
@@ -142,7 +151,6 @@ export async function isolatePdfExtraction(bytes: Uint8Array, limits: DocumentEx
           resolve(result);
         } catch { reject(new DocumentExtractionError("PDF_INVALID_RESULT", "PDF 解析进程未返回有效结果")); }
       });
-      child.stdin.end(bytes);
     });
   } finally {
     try { if (directory) await rm(directory, { recursive: true, force: true }); }

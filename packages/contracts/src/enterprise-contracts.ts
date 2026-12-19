@@ -11,7 +11,7 @@ interface Schema {
   readonly minimum?: number; readonly maximum?: number; readonly minItems?: number; readonly maxItems?: number; readonly uniqueItems?: boolean;
   readonly properties?: Readonly<Record<string, Schema>>; readonly required?: readonly string[];
   readonly additionalProperties?: boolean | Schema; readonly items?: Schema;
-  readonly oneOf?: readonly Schema[]; readonly anyOf?: readonly Schema[];
+  readonly oneOf?: readonly Schema[]; readonly anyOf?: readonly Schema[]; readonly allOf?: readonly Schema[];
 }
 
 /** Structural validation only. Current identity, grants and versions are checked by trusted services. */
@@ -26,6 +26,7 @@ export function parseEnterpriseContract<K extends keyof EnterpriseContractTypes>
     }
     if (schema.oneOf) return schema.oneOf.filter(child => matches(child, item, depth + 1)).length === 1;
     if (schema.anyOf) return schema.anyOf.some(child => matches(child, item, depth + 1));
+    if (schema.allOf) return schema.allOf.every(child => matches(child, item, depth + 1));
     if (Object.hasOwn(schema, 'const')) return item === schema.const;
     if (schema.enum && !schema.enum.includes(item)) return false;
     if (schema.type === 'null') return item === null;

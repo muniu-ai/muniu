@@ -17,11 +17,28 @@ import {
   type LocalStateRestoreResult,
 } from "@mn/storage";
 
+import { enterpriseCommand, EnterpriseCliFailure } from "./enterprise-client.js";
+import { enterpriseDoctor } from "./enterprise-doctor.js";
+
 const DEFAULT_API_URL = "http://127.0.0.1:7318";
 
 const HELP = `木牛 Agent OS 0.2
 
 用法：mn <命令> [参数]
+
+  mn enterprise doctor --origin <企业服务地址> [--state-root <企业状态目录>] [--json]
+    只检查服务健康和指定目录的版本，不读取旧业务数据。
+  mn enterprise login --origin <服务地址> --tenant <企业编号> --session <本机新文件>
+    在本人已登录的企业工作台选择“命令行授权”，核对并填写配对码。
+  以下命令均使用 mn enterprise <命令> --session <会话文件> [--json]
+    whoami | logout | workspaces | members
+    quota | workflows | inbox | goals --workspace <经营主体>
+    balance --workspace <经营主体> --order <订单> --date <YYYY-MM-DD>
+  写入须显式授予管理权限，--key 标识同一次请求。
+    workspace-create --name <名称> --mode builtin|sales --key <标识>
+    member-set --member <成员> --action activate|disable --version <版本> --key <标识>
+    goal-control --goal <目标> --action pause|resume|cancel --version <版本> --key <标识>
+    submit --workspace <经营主体> --input <本机私有请求文件> --key <标识>
 
 命令：
   setup             完成视图、插件、模型和工作区设置
@@ -1304,6 +1321,31 @@ export async function runCli(arguments_: readonly string[], dependencies: CliDep
   try {
     let result: CliResult;
     switch (command) {
+      case "enterprise": {
+        if (parsed.positional[0] !== "doctor") {
+          try { result = await enterpriseCommand(parsed, dependencies.fetch ?? globalThis.fetch); }
+          catch (error) {
+            if (!(error instanceof EnterpriseCliFailure)) throw new CliUsageError("请核对本机输入文件与企业请求格式。");
+            throw new ApiRequestError({ code: error.code, message: error.message, action: "核对企业会话与请求状态",
+              fieldIssues: [], traceId: "cli-local", retryable: false }, error.status);
+          }
+          break;
+        }
+        if (parsed.positional.length !== 1) throw new CliUsageError("请使用 mn enterprise doctor --origin <企业服务地址>");
+        if ([...parsed.flags.keys()].some(key => !["origin", "state-root", "json"].includes(key)))
+          throw new CliUsageError("企业诊断仅支持 --origin、--state-root 和 --json");
+        const origin = flag(parsed, "origin", true)!;
+        const root = flag(parsed, "state-root", parsed.flags.has("state-root"));
+        try {
+          const data = await enterpriseDoctor(origin, root, dependencies.fetch ?? globalThis.fetch);
+          const profile = data.profile === "hosted" ? "托管环境" : "开发验证环境";
+          const state = data.state === "compatible" ? "本地企业状态版本兼容" : "未检查本地状态";
+          result = { command: "enterprise doctor", data, human: `企业服务正常（${profile}）。${state}。` };
+        } catch {
+          throw new CliUsageError("无法确认企业服务或状态版本，请核对服务地址和企业状态目录。");
+        }
+        break;
+      }
       case "setup": result = await setup(parsed, api); break;
       case "ask": result = await ask(parsed, api); break;
       case "inbox": result = await inbox(parsed, api); break;

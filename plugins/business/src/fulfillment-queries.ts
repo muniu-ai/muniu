@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-import { canonicalJson, type BusinessObjectRef } from '@mn/contracts';
+import { canonicalJson, type BusinessObjectRef, type EnterpriseContractTypes } from '@mn/contracts';
 import { BusinessDomainError, type BusinessObject, type BusinessState } from './model.js';
 import { businessObjectKey } from './state.js';
 import { deriveOrderBalance } from './order-balance.js';
 export interface Units {
     readonly lineId: string;
     readonly quantity: number;
+}
+export function salesProjectLines(scope: EnterpriseContractTypes['EnterpriseSalesOrderDeliveryScope']) {
+    if (new Set(scope.scopeLines.map(line => line.lineId)).size !== scope.scopeLines.length)
+        throw new BusinessDomainError('ORDER_SCOPE_INVALID', 503);
+    return scope.scopeLines.map(({ name, ...line }) => ({ ...line, title: name }));
 }
 export const cast = <T>(value: unknown): T => value as T;
 export function entity(state: BusinessState, type: string, id: string): BusinessObject { const object = state.objects.get(businessObjectKey(type, id)); if (!object)

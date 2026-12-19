@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { parseEnterpriseContract, type EnterpriseContractTypes, type BusinessObjectRef, type JsonObject } from '@mn/contracts';
+import { parseEnterpriseContract, type EnterpriseContractTypes, type EnterpriseProviderObjectReference, type JsonObject } from '@mn/contracts';
 import { sha256 } from '@mn/kernel';
 import { EnterpriseError } from '@mn/enterprise-services';
-export function validateReportCitations(report: EnterpriseContractTypes['EnterpriseTaskReport'], sources: readonly { reference: BusinessObjectRef; fields: JsonObject }[]): void {
+export function validateReportCitations(report: EnterpriseContractTypes['EnterpriseTaskReport'], sources: readonly { reference: EnterpriseProviderObjectReference; fields: JsonObject }[]): void {
   const available = new Map<string, Set<string>>();
   for (const source of sources) {
     const citations = source.fields.citations;

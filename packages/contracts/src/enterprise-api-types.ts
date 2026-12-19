@@ -14,6 +14,11 @@ export interface EnterpriseApiInputs {
   readonly createEnterpriseProviderAction: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseProviderActionCreate; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly previewEnterpriseProviderAction: { readonly path: { readonly actionId: string; }; };
   readonly readEnterpriseProviderPackage: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseProviderContentQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly issueEnterpriseExpenseProjectGrant: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseExpenseProjectCheck; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly readEnterpriseProjectExpensePreview: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseSalesProjectExpenseQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly readEnterpriseSalesOrderBalance: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseSalesOrderBalanceQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly issueEnterpriseOrderCancellationGrant: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseSalesOrderCancellationCheck; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly issueEnterpriseOrderAdditionGrant: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseSalesOrderAdditionCheck; readonly headers: { readonly "X-CSRF-Token": string; }; };
   readonly snapshotEnterpriseBusinessFact: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseSourceScope; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly materializeEnterpriseDecision: { readonly path?: Record<string, never>; readonly body: Types.EnterpriseArtifactDecisionMaterial; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly listEnterpriseWorkflows: { readonly path: { readonly workspaceId: string; }; };
@@ -59,6 +64,7 @@ export interface EnterpriseApiInputs {
   readonly writeExecutionPolicy: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseExecutionPolicyWrite; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly acceptExecutionPolicy: { readonly path: { readonly workspaceId: string; readonly policyId: string; }; readonly body: Types.EnterpriseExecutionPolicyCommand; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly revokeExecutionPolicy: { readonly path: { readonly workspaceId: string; readonly policyId: string; }; readonly body: Types.EnterpriseExecutionPolicyCommand; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
+  readonly listEnterpriseActions: { readonly path: { readonly workspaceId: string; }; };
   readonly getEnterpriseAction: { readonly path: { readonly actionId: string; }; };
   readonly getEnterpriseExecutionApproval: { readonly path: { readonly approvalId: string; }; };
   readonly decideEnterpriseExecutionApproval: { readonly path: { readonly approvalId: string; }; readonly body: Types.EnterpriseExecutionApprovalDecision; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
@@ -84,6 +90,7 @@ export interface EnterpriseApiInputs {
   readonly revokeBusinessRole: { readonly path: { readonly workspaceId: string; readonly grantId: string; }; readonly body: Types.EnterpriseAccessRevoke; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly revokeBusinessObject: { readonly path: { readonly workspaceId: string; readonly grantId: string; }; readonly body: Types.EnterpriseAccessRevoke; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly enterpriseHealth: { readonly path?: Record<string, never>; };
+  readonly createEnterpriseCliGrant: { readonly path?: Record<string, never>; readonly body: Types.EnterpriseCliGrantCreate; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly enterpriseSession: { readonly path?: Record<string, never>; };
   readonly listOrganizations: { readonly path?: Record<string, never>; };
   readonly listEnterpriseWorkspaces: { readonly path?: Record<string, never>; };
@@ -102,10 +109,15 @@ export interface EnterpriseApiOutputs {
   readonly initializeEnterpriseProvider: Types.ProviderBinding;
   readonly readEnterpriseProviderSnapshot: Types.EnterpriseProviderSnapshot;
   readonly listEnterpriseProviderChanges: Types.EnterpriseProviderChanges;
-  readonly readEnterpriseProviderContent: Types.EnterpriseBusinessObjectView;
+  readonly readEnterpriseProviderContent: Types.EnterpriseProviderContentView;
   readonly createEnterpriseProviderAction: Types.EnterpriseActionView;
   readonly previewEnterpriseProviderAction: Types.EnterpriseProviderActionPreview;
   readonly readEnterpriseProviderPackage: Types.EnterpriseProviderPackageContent;
+  readonly issueEnterpriseExpenseProjectGrant: Types.EnterpriseExpenseProjectGrant;
+  readonly readEnterpriseProjectExpensePreview: Types.EnterpriseSalesProjectExpensePreview;
+  readonly readEnterpriseSalesOrderBalance: Types.EnterpriseSalesOrderBalance;
+  readonly issueEnterpriseOrderCancellationGrant: Types.EnterpriseExpenseProjectGrant;
+  readonly issueEnterpriseOrderAdditionGrant: Types.EnterpriseExpenseProjectGrant;
   readonly snapshotEnterpriseBusinessFact: Types.EnterpriseKnowledgeView;
   readonly materializeEnterpriseDecision: Types.EnterpriseKnowledgeView;
   readonly listEnterpriseWorkflows: Types.EnterpriseWorkflowCatalog;
@@ -151,6 +163,7 @@ export interface EnterpriseApiOutputs {
   readonly writeExecutionPolicy: Types.EnterpriseExecutionPolicyView;
   readonly acceptExecutionPolicy: Types.EnterpriseExecutionPolicyView;
   readonly revokeExecutionPolicy: Types.EnterpriseExecutionPolicyView;
+  readonly listEnterpriseActions: Types.EnterpriseActionList;
   readonly getEnterpriseAction: Types.EnterpriseActionView;
   readonly getEnterpriseExecutionApproval: Types.EnterpriseExecutionApprovalView;
   readonly decideEnterpriseExecutionApproval: Types.EnterpriseActionView;
@@ -176,6 +189,7 @@ export interface EnterpriseApiOutputs {
   readonly revokeBusinessRole: Types.BusinessRoleGrantView;
   readonly revokeBusinessObject: Types.BusinessObjectGrantView;
   readonly enterpriseHealth: Types.EnterpriseHealthView;
+  readonly createEnterpriseCliGrant: Types.EnterpriseCliGrantView;
   readonly enterpriseSession: Types.EnterpriseSessionView;
   readonly listOrganizations: Types.OrganizationList;
   readonly listEnterpriseWorkspaces: Types.EnterpriseWorkspaceList;
@@ -184,4 +198,28 @@ export interface EnterpriseApiOutputs {
   readonly inviteOrganizationMember: Types.OrganizationInvitationView;
   readonly acceptOrganizationInvitation: Types.OrganizationMemberView;
   readonly commandOrganizationMember: Types.OrganizationMemberView;
+}
+export interface EnterpriseServiceApiInputs {
+  readonly checkFederatedProviderResource: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderResourceCheckRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly checkFederatedProviderRequest: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderRequestCheck; readonly headers: { readonly Authorization: string; }; };
+}
+export interface EnterpriseServiceApiOutputs {
+  readonly checkFederatedProviderResource: Types.EnterpriseProviderResourceAccess;
+  readonly checkFederatedProviderRequest: Types.EnterpriseProviderRequestStatus;
+}
+export interface EnterpriseSalesApiInputs {
+  readonly readSalesProviderSnapshot: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly listSalesProviderChanges: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly readSalesProviderContent: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly readSalesQuotePackage: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly readSalesProjectExpenses: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+  readonly readSalesOrderBalance: { readonly path: { readonly connectionId: string; }; readonly body: Types.EnterpriseProviderTransportRequest; readonly headers: { readonly Authorization: string; }; };
+}
+export interface EnterpriseSalesApiOutputs {
+  readonly readSalesProviderSnapshot: Types.EnterpriseProviderSnapshot;
+  readonly listSalesProviderChanges: Types.EnterpriseProviderChanges;
+  readonly readSalesProviderContent: Types.EnterpriseProviderContentView;
+  readonly readSalesQuotePackage: Types.EnterpriseProviderPackageContent;
+  readonly readSalesProjectExpenses: Types.EnterpriseSalesProjectExpenseSnapshot;
+  readonly readSalesOrderBalance: Types.EnterpriseSalesOrderBalance;
 }

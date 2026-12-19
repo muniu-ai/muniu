@@ -8,6 +8,28 @@ function scopeLines(lines: readonly (QuoteLine | OrderLine)[]) {
     return lines.map(line => ({ lineId: 'id' in line ? line.id : line.quoteLineId, service: line.service, title: line.title,
         unit: line.unit, quantity: line.quantity, scope: line.scope, acceptanceCriteria: line.acceptanceCriteria }));
 }
+function allocateOrder(state: BusinessState, contract: BusinessObject, requested: readonly Pick<OrderLine, 'quoteLineId' | 'quantity'>[]) {
+    const active = [...state.objects.values()].filter(item => item.reference.objectType === 'order' && item.value.status === 'active'
+        && valueAs<BusinessObjectRef>(item.value.contract).objectId === contract.reference.objectId);
+    const lines = requested.map(({ quoteLineId, quantity }) => {
+        const quoted = valueAs<QuoteLine[]>(contract.value.lines).find(item => item.id === quoteLineId);
+        if (!quoted || quantity > quoted.quantity) fail('CONTRACT_ALLOCATION_EXCEEDED');
+        const { id: _id, ...terms } = quoted;
+        let remaining = BigInt(quoted.quantity), amount = BigInt(quoted.totalMinor);
+        for (const order of active) {
+            const item = valueAs<OrderLine[]>(order.value.lines).find(row => row.quoteLineId === quoteLineId);
+            if (item) {
+                remaining -= BigInt(item.quantity);
+                amount -= BigInt(item.totalMinor);
+            }
+        }
+        const count = BigInt(quantity);
+        const net = count === remaining ? amount : BigInt(quoted.totalMinor) * count / BigInt(quoted.quantity);
+        return { ...terms, quoteLineId, quantity, totalMinor: money(net) };
+    });
+    return { lines, active, totalMinor: money(lines.reduce((sum, line) => sum + BigInt(line.totalMinor), 0n)) };
+}
+
 export function decideBusinessCommand(state: BusinessState, raw: BusinessCommand, context: BusinessCommandContext): {
     events: readonly BusinessEvent[];
     primaryObjectKey: string;
@@ -86,8 +108,20 @@ export function decideBusinessCommand(state: BusinessState, raw: BusinessCommand
                     scope: String(service.value.scope), acceptanceCriteria: valueAs<readonly string[]>(service.value.acceptanceCriteria),
                     quantity: line.quantity, totalMinor: money(BigInt(Number(service.value.unitPriceMinor)) * BigInt(line.quantity)) };
             });
-            create(primaryType, command.id, 'prepared', { ...parentFields(opportunity), ...json({ opportunity: command.opportunity, customer: opportunity.value.customer, lines, scopeLines: scopeLines(lines),
-                    totalMinor: money(lines.reduce((sum, line) => sum + BigInt(line.totalMinor), 0n)), currency: 'CNY', validUntil: command.validUntil, status: 'draft' }) });
+            const subtotalMinor = money(lines.reduce((sum, line) => sum + BigInt(line.totalMinor), 0n));
+            const discountMinor = command.discountMinor ?? 0;
+            if (discountMinor > subtotalMinor) fail('DISCOUNT_EXCEEDS_SUBTOTAL', 400);
+            const totalMinor = subtotalMinor - discountMinor;
+            let assigned = 0n;
+            const priced = discountMinor === 0 ? lines : lines.map((line, index) => {
+                const net = index === lines.length - 1 ? BigInt(totalMinor) - assigned
+                    : BigInt(totalMinor) * BigInt(line.totalMinor) / BigInt(subtotalMinor);
+                assigned += net;
+                return { ...line, totalMinor: money(net) };
+            });
+            create(primaryType, command.id, 'prepared', { ...parentFields(opportunity), ...json({ opportunity: command.opportunity, customer: opportunity.value.customer,
+                lines: priced, scopeLines: scopeLines(priced), totalMinor, ...(discountMinor ? { subtotalMinor, discountMinor } : {}),
+                currency: 'CNY', validUntil: command.validUntil, status: 'draft' }) });
             break;
         }
         case 'quote.approve': {
@@ -127,7 +161,9 @@ export function decideBusinessCommand(state: BusinessState, raw: BusinessCommand
             if (quote.value.status !== 'accepted')
                 fail('CUSTOMER_ACCEPTANCE_REQUIRED');
             create(primaryType, command.id, 'created', { ...parentFields(quote), ...json({ title: command.title, quote: command.quote, customer: quote.value.customer,
-                    lines: quote.value.lines, scopeLines: quote.value.scopeLines, totalMinor: quote.value.totalMinor, currency: 'CNY', status: 'draft' }) });
+                    lines: quote.value.lines, scopeLines: quote.value.scopeLines, totalMinor: quote.value.totalMinor,
+                    ...(quote.value.discountMinor ? { subtotalMinor: quote.value.subtotalMinor, discountMinor: quote.value.discountMinor } : {}),
+                    currency: 'CNY', status: 'draft' }) });
             break;
         }
         case 'contract.activate': {
@@ -150,35 +186,38 @@ export function decideBusinessCommand(state: BusinessState, raw: BusinessCommand
                 fail('CONTRACT_NOT_ACTIVE');
             if (new Set(command.lines.map(line => line.quoteLineId)).size !== command.lines.length)
                 fail('DUPLICATE_QUOTE_LINE', 400);
-            const lines: OrderLine[] = command.lines.map(line => {
-                const quoted = valueAs<QuoteLine[]>(contract.value.lines).find(item => item.id === line.quoteLineId);
-                if (!quoted || line.quantity > quoted.quantity)
-                    fail('CONTRACT_ALLOCATION_EXCEEDED');
-                const { id: _id, ...terms } = quoted!;
-                return { ...terms, ...line, totalMinor: money(BigInt(quoted!.unitPriceMinor) * BigInt(line.quantity)) };
-            });
+            const { lines, totalMinor } = allocateOrder(state, contract, command.lines);
             create(primaryType, command.id, 'created', { ...parentFields(contract), ...json({ contract: command.contract, customer: contract.value.customer, lines, scopeLines: scopeLines(lines),
-                    totalMinor: money(lines.reduce((sum, line) => sum + BigInt(line.totalMinor), 0n)), currency: 'CNY', status: 'draft' }) });
+                    totalMinor, currency: 'CNY', status: 'draft' }) });
             break;
         }
+        case 'order.recalculate':
         case 'order.activate': {
             primaryType = 'order';
-            const order = current(primaryType, command.id, command.expectedStreamVersion, ['lines', 'totalMinor'], 'business_approve');
+            const order = current(primaryType, command.id, command.expectedStreamVersion, ['lines', 'totalMinor'],
+                command.type === 'order.activate' ? 'business_approve' : 'write');
             if (order.value.status !== 'draft')
                 fail('ORDER_STATE_CONFLICT');
             const contract = source(valueAs<BusinessObjectRef>(order.value.contract), 'contract', ['lines', 'totalMinor']);
             if (contract.value.status !== 'active')
                 fail('CONTRACT_NOT_ACTIVE');
-            const active = [...state.objects.values()].filter(item => item.reference.objectType === 'order' && item.value.status === 'active'
-                && valueAs<BusinessObjectRef>(item.value.contract).objectId === contract.reference.objectId);
+            const { active, lines, totalMinor } = allocateOrder(state, contract, valueAs<OrderLine[]>(order.value.lines));
             for (const line of valueAs<OrderLine[]>(order.value.lines)) {
                 const totalQuantity = active.reduce((sum, item) => sum + valueAs<OrderLine[]>(item.value.lines).filter(other => other.quoteLineId === line.quoteLineId).reduce((count, other) => count + BigInt(other.quantity), 0n), BigInt(line.quantity));
                 const quoted = valueAs<QuoteLine[]>(contract.value.lines).find(item => item.id === line.quoteLineId);
                 if (!quoted || totalQuantity > BigInt(quoted.quantity))
                     fail('CONTRACT_ALLOCATION_EXCEEDED');
             }
-            if (active.reduce((sum, item) => sum + BigInt(Number(item.value.totalMinor)), BigInt(Number(order.value.totalMinor))) > BigInt(Number(contract.value.totalMinor)))
+            if (active.reduce((sum, item) => sum + BigInt(Number(item.value.totalMinor)), BigInt(totalMinor)) > BigInt(Number(contract.value.totalMinor)))
                 fail('CONTRACT_ALLOCATION_EXCEEDED');
+            const changed = businessDigest(lines) !== businessDigest(order.value.lines) || totalMinor !== order.value.totalMinor;
+            if (command.type === 'order.recalculate') {
+                if (!changed) fail('ORDER_ALLOCATION_UNCHANGED');
+                event('order', command.id, command.expectedStreamVersion, 'order.recalculated', { lines, totalMinor, recalculatedByPrincipalId: context.actorId });
+                break;
+            }
+            if (changed) fail('ORDER_ALLOCATION_CHANGED');
+            if (order.value.recalculatedByPrincipalId === context.actorId) fail('SEPARATION_OF_DUTIES_REQUIRED', 403);
             const approvalId = confirm(order, ['lines', 'totalMinor']);
             event(primaryType, command.id, command.expectedStreamVersion, 'order.activated', { status: 'active', approvalId });
             break;

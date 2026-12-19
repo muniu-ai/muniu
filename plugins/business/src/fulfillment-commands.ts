@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import { canonicalJson, type BusinessObjectRef, type JsonObject } from '@mn/contracts';
+import { canonicalJson, parseEnterpriseContract, type BusinessObjectRef, type JsonObject } from '@mn/contracts';
 import type { BusinessCommand, BusinessCommandContext, BusinessObject, BusinessObjectType, BusinessState } from './model.js';
 import { fail, json, money, type BusinessCommandTools } from './command-context.js';
 import { applyBusinessEvents, businessDigest, businessObjectKey } from './state.js';
-import { addUnits, businessDate, cast, entity, orderFinancials, projectCosts, projectProgress, referenceId, related, sumUnits, withinUnits, validateFinancialTimeline, type Units } from './fulfillment-queries.js';
+import { addUnits, businessDate, cast, entity, orderFinancials, projectCosts, projectProgress, referenceId, related, salesProjectLines, sumUnits, withinUnits, validateFinancialTimeline, type Units } from './fulfillment-queries.js';
 import { decideReview } from './review-commands.js';
 import { decideChangeRequest } from './scope-changes.js';
+
+function projectSalesScope(verified: NonNullable<BusinessCommandContext['verifiedDeliveryScope']>) {
+    const scope = parseEnterpriseContract('EnterpriseSalesOrderDeliveryScope', verified.scope);
+    return salesProjectLines(scope);
+}
+
 export function decideFulfillmentCommand(state: BusinessState, command: BusinessCommand, context: BusinessCommandContext, t: BusinessCommandTools) {
     const { events, source, current, event, create, confirm, evidence, check } = t;
     const finish = (type: BusinessObjectType) => ({ events, primaryObjectKey: businessObjectKey(type, command.id) });
@@ -19,7 +25,12 @@ export function decideFulfillmentCommand(state: BusinessState, command: Business
         check(project, 'read', ['scopeLines']);
         if (project.value.status !== 'active')
             fail('PROJECT_SCOPE_PENDING');
-        order(cast<BusinessObjectRef>(project.value.order), ['scopeLines']);
+        const reference = cast<JsonObject>(project.value.order);
+        if (reference.provider === 'sales') {
+            const verified = context.verifiedDeliveryScope;
+            if (!verified || canonicalJson(verified.order) !== canonicalJson(reference)
+                || canonicalJson(projectSalesScope(verified)) !== canonicalJson(project.value.scopeLines)) fail('PROJECT_SCOPE_PENDING');
+        } else order(cast<BusinessObjectRef>(reference), ['scopeLines']);
         return project;
     };
     const allocations = (parts: readonly {
@@ -50,6 +61,24 @@ export function decideFulfillmentCommand(state: BusinessState, command: Business
         return { object, approvalId, evidence: input.evidence };
     };
     switch (command.type) {
+        case 'project.create_from_sales': {
+            const verified = context.verifiedDeliveryScope;
+            if (!verified || canonicalJson(verified.order) !== canonicalJson(command.order)) fail('SALES_CURRENT_ORDER_REQUIRED', 503);
+            if (command.order.tenantId !== context.tenantId || command.order.workspaceId !== context.workspaceId
+                || command.order.provider !== 'sales' || command.order.objectType !== 'order') fail('OBJECT_SCOPE_MISMATCH', 403);
+            const scopeLines = projectSalesScope(verified);
+            if (!scopeLines.length) fail('ORDER_SCOPE_EMPTY');
+            const identity = (reference: JsonObject) => canonicalJson([reference.tenantId, reference.workspaceId, reference.provider, reference.objectType, reference.objectId]);
+            const expected = identity(json(command.order));
+            for (const object of state.objects.values()) {
+                if (object.reference.objectType !== 'project' || !object.value.order || typeof object.value.order !== 'object' || Array.isArray(object.value.order)) continue;
+                const original = object.value.order as JsonObject;
+                if (original.provider === 'sales' && identity(original) === expected) fail('ORDER_PROJECT_EXISTS');
+            }
+            create('project', command.id, 'created', { order: json(command.order), title: command.title,
+                scopeLines, status: 'active' });
+            return finish('project');
+        }
         case 'project.create': {
             const target = order(command.order, ['scopeLines']);
             if (related(state, 'project', 'order', command.order.objectId).length)
@@ -228,6 +257,45 @@ export function decideFulfillmentCommand(state: BusinessState, command: Business
             event(type, command.id, command.expectedStreamVersion, `${type}.cancelled`, { status: 'cancelled' });
             return finish(type);
         }
+        case 'project.costs.confirm_from_sales': {
+            const project = current('project', command.id, command.expectedStreamVersion, ['scopeLines', 'costReportId'], 'business_approve');
+            check(project, 'read', ['order', 'scopeLines']);
+            if (project.value.status !== 'active') fail('PROJECT_SCOPE_PENDING');
+            const verified = context.verifiedSalesCosts;
+            if (!verified) fail('SALES_COST_SNAPSHOT_REQUIRED', 503);
+            const snapshot = parseEnterpriseContract('EnterpriseSalesProjectExpenseSnapshot', verified.snapshot);
+            if (canonicalJson(snapshot.projectReference) !== canonicalJson(project.reference)
+                || canonicalJson(snapshot.orderReference) !== canonicalJson(project.value.order)) fail('SOURCE_VERSION_CONFLICT');
+            if (snapshot.orderReference.provider !== 'sales' || snapshot.orderReference.objectType !== 'order'
+                || snapshot.orderReference.tenantId !== context.tenantId || snapshot.orderReference.workspaceId !== context.workspaceId)
+                fail('OBJECT_SCOPE_MISMATCH', 403);
+            if (typeof verified.digest !== 'string' || !/^[a-f0-9]{64}$/u.test(verified.digest) || verified.digest !== command.expectedSnapshotDigest)
+                fail('COST_SCOPE_MISMATCH');
+            if (snapshot.draftCount !== 0) fail('COSTS_UNCONFIRMED');
+            if (command.zeroCost !== (snapshot.expenses.length === 0)) fail('COST_SCOPE_MISMATCH');
+            const identities = new Set<string>();
+            let total = 0n;
+            for (const expense of snapshot.expenses) {
+                const reference = expense.reference;
+                if (reference.provider !== 'sales' || reference.objectType !== 'expense' || reference.tenantId !== context.tenantId
+                    || reference.workspaceId !== context.workspaceId) fail('OBJECT_SCOPE_MISMATCH', 403);
+                const identity = canonicalJson([reference.tenantId, reference.workspaceId, reference.provider, reference.objectType, reference.objectId]);
+                if (identities.has(identity)) fail('COST_SCOPE_MISMATCH');
+                identities.add(identity);
+                total += BigInt(expense.amountCents);
+            }
+            if (money(total) !== snapshot.totalCents) fail('COST_SCOPE_MISMATCH');
+            evidence(command.evidence, project);
+            const approvalId = confirm(project, ['scopeLines', 'costReportId']);
+            const expenseRefs = snapshot.expenses.map(expense => expense.reference);
+            const id = businessDigest(['sales-cost-report', project.reference, verified.digest]);
+            event('business_review', id, 0, 'business_review.recorded', { ...parent(project), preparedByPrincipalId: context.actorId,
+                purpose: 'cost_completion', project: project.reference, order: snapshot.orderReference, expenseRefs,
+                snapshotDigest: verified.digest, totalCents: snapshot.totalCents, orderTotalCents: snapshot.orderTotalCents,
+                zeroCost: command.zeroCost, evidence: command.evidence, approvalId, recordedAt: context.now });
+            event('project', command.id, command.expectedStreamVersion, 'project.costs_confirmed', { costReportId: id });
+            return finish('project');
+        }
         case 'project.costs.confirm': {
             const project = current('project', command.id, command.expectedStreamVersion, ['scopeLines', 'costReportId'], 'business_approve');
             liveProject(project.reference.objectId);
@@ -248,7 +316,9 @@ export function decideFulfillmentCommand(state: BusinessState, command: Business
         }
         case 'metric.publish':
         case 'objective.create':
-        case 'business_review.snapshot': return decideReview(state, command, context, t);
+        case 'objective.create_from_sales':
+        case 'business_review.snapshot':
+        case 'business_review.snapshot_from_sales': return decideReview(state, command, context, t);
         default: return decideChangeRequest(state, command, context, t);
     }
 }

@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnterpriseContract } from '@mn/contracts/enterprise-client';
 import { enterpriseEvaluationConfiguration } from '../apps/host/dist/enterprise-model-config.js';
+import { enterpriseProviderConfiguration } from '../apps/host/dist/enterprise-provider-config.js';
 import { startEnterpriseLocalHost } from '../apps/host/dist/enterprise-local.js';
 export function enterprisePlatformOptions(configuration, env = process.env) {
   if (!configuration || !['development', 'hosted'].includes(configuration.profile) || !Array.isArray(configuration.organizations)
@@ -20,7 +21,9 @@ export function enterprisePlatformOptions(configuration, env = process.env) {
       const secret = env[provider.clientSecretEnv]; if (!secret) throw new Error('OIDC_CLIENT_SECRET_REQUIRED'); return secret;
     } } : {}) }];
   }));
-  return { origin: configuration.origin, profile: configuration.profile, providers,
+  const providerConfiguration = configuration.providerConnections === undefined ? undefined
+    : enterpriseProviderConfiguration(configuration.providerConnections, { profile: configuration.profile, environment: env });
+  return { origin: configuration.origin, profile: configuration.profile, providers, providerConfiguration,
     operatingBackground: true, evaluationOptions: enterpriseEvaluationConfiguration(configuration.evaluationModels, env), organizations: configuration.organizations, platformQuotas: configuration.platformQuotas,
     ...(configuration.port === undefined ? {} : { port: configuration.port }),
     ...(configuration.webRoot === undefined ? {} : { webRoot: configuration.webRoot }),
