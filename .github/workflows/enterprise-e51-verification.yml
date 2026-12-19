@@ -50,6 +50,7 @@ jobs:
         run: |
           npm run build -w @mn/contracts
           npm run build -w @mn/storage
+          npm run build -w @mn/kernel
       - name: Check image identity, limits and isolation
         run: |
           npm run verify:helm

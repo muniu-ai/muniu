@@ -18,6 +18,8 @@ checks = {
     'stale-lease-rejected': '"fencing":"stale-rejected"',
     'rpo-zero': '"rpo":0',
     'enterprise-failover': '"kindEnterpriseV2":"passed"',
+    'coding-approval': '"approved":true',
+    'coding-authoritative': '"authoritativeGate":true',
     'production-coding': '"kindProductionCoding":"passed"',
     'kind': 'Kind v2 验证通过',
 }
@@ -52,6 +54,13 @@ job = subprocess.Popen(['npm', 'run', 'verify:kind:isolated'], stdout=subprocess
 seen = set()
 diagnostics = set()
 for line in job.stdout:
+    for reason in ('执行发起人的当前授权已撤销', '批准人的当前审核授权已撤销', '批准不属于当前工具调用',
+                   '候选实际镜像摘要不一致', '候选运行证明无效', '候选运行配置已变化', '无法创建 Kubernetes 候选 Pod',
+                   '候选 Pod 身份已变化', 'Kubernetes 候选命令失败', '无法读取候选运行证明', '预算不足',
+                   'JOB_EXECUTION_FAILED', 'STALE_FENCING_TOKEN', 'EXECUTION_AUTHORIZATION_REVOKED',
+                   'STALE_APPROVAL', 'JOB_HANDLER_NOT_FOUND', '候选命令超时', '模型连接', '授权范围', '超出预算'):
+        if reason in line:
+            diagnostics.add(reason)
     for name, indicator in {**progress, **checks}.items():
         if name not in seen and indicator in line:
             seen.add(name)

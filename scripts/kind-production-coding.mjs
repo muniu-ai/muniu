@@ -17,6 +17,7 @@ import { createEnterpriseWorkerStore } from "./lib/enterprise-worker-store.mjs";
 import { SigV4S3Client } from "./lib/s3-client.mjs";
 import { VaultTransitKeyProvider } from "./lib/enterprise-secrets.mjs";
 import { readPendingKindApproval } from "./lib/kind-coding-observer.mjs";
+import { createKindCodingWorkspace } from "./lib/kind-coding-workspace.mjs";
 import { configureKindModelConnection } from "./lib/kind-model-fixture.mjs";
 
 assert.equal(process.env.MN_WORKER_FIXTURE_MODE, "false");
@@ -50,9 +51,7 @@ try {
   await exec("/usr/bin/git", ["add", "message.txt"], { cwd: repositoryPath });
   await exec("/usr/bin/git", ["-c", "user.name=Kind Fixture", "-c", "user.email=fixture@muniu.invalid",
     "commit", "--quiet", "-m", "fixture"], { cwd: repositoryPath });
-  const workspace = await kernel.createWorkspace(tenantId, "fixture-owner", "workspace", {
-    name: "生产 Coding 验证", viewMode: "business", pluginIds: ["coding"],
-  });
+  const workspace = await createKindCodingWorkspace({ kernel, store, tenantId });
   const productOptions = { store, tenantId, workspaceId: workspace.id, actorId: "fixture-owner",
     expectedStreamVersion: 0, now: () => new Date().toISOString(), id: (kind) => `${kind}-${randomUUID()}` };
   const repository = await captureCodingRepository({ ...productOptions, idempotencyKey: "repository",
