@@ -465,19 +465,21 @@ export class EnterpriseOperatingService {
       this.record(tx, OPERATING.cursor, { ...cursor, streamVersion: cursor.streamVersion + 1, cursor: String(end) }, 'enterprise-system:router', 'operating.cursor_advanced');
     });
   }
-  async registerSource(actor: EnterpriseActor, key: string, input: OperatingSource): Promise<OperatingSource> {
+  registerSourceInTransaction(tx: KernelTransaction, actor: EnterpriseActor, input: OperatingSource): OperatingSource {
     if (!text(input.id) || !['web', 'internal', 'sales', 'wecom', 'timer'].includes(input.kind)) throw new EnterpriseError('SOURCE_INVALID', 400);
+    this.guard(tx, () => { this.actor(tx, actor, input.workspaceId, true); if (input.tenantId !== actor.tenantId) throw new EnterpriseError('OBJECT_SCOPE_MISMATCH'); });
+    const old = tx.getProjection<SourceState>(OPERATING.source, input.id);
+    if (old) { const { streamVersion: _v, ...prior } = old; if (sha256(prior) !== sha256(input)) throw new EnterpriseError('SOURCE_BINDING_CONFLICT', 409); return old; }
+    const source = this.record(tx, OPERATING.source, { ...input, streamVersion: 1 }, actor.principalId, 'operating.source_registered');
+    // Push sources need a stable checkpoint even before their first accepted message.
+    if (input.kind === 'wecom') this.record(tx, OPERATING.cursor, { ...input, cursor: null, streamVersion: 1,
+      failures: 0, nextPollAt: this.now() }, actor.principalId, 'operating.cursor_initialized');
+    return source;
+  }
+  async registerSource(actor: EnterpriseActor, key: string, input: OperatingSource): Promise<OperatingSource> {
     return this.bridge.store.transact(actor.tenantId, tx => {
       this.guard(tx, () => { this.actor(tx, actor, input.workspaceId, true); if (input.tenantId !== actor.tenantId) throw new EnterpriseError('OBJECT_SCOPE_MISMATCH'); });
-      return this.change(tx, actor, input.workspaceId, key, ['source', input], () => {
-        const old = tx.getProjection<SourceState>(OPERATING.source, input.id);
-        if (old) { const { streamVersion: _v, ...prior } = old; if (sha256(prior) !== sha256(input)) throw new EnterpriseError('SOURCE_BINDING_CONFLICT', 409); return old; }
-        const source = this.record(tx, OPERATING.source, { ...input, streamVersion: 1 }, actor.principalId, 'operating.source_registered');
-        // Push sources need a stable checkpoint even before their first accepted message.
-        if (input.kind === 'wecom') this.record(tx, OPERATING.cursor, { ...input, cursor: null, streamVersion: 1,
-          failures: 0, nextPollAt: this.now() }, actor.principalId, 'operating.cursor_initialized');
-        return source;
-      });
+      return this.change(tx, actor, input.workspaceId, key, ['source', input], () => this.registerSourceInTransaction(tx, actor, input));
     });
   }
   async writePolicy(actor: EnterpriseActor, workspaceId: string, key: string, raw: EnterpriseContractTypes['EnterpriseOperatingPolicyWrite']): Promise<PolicyView> {

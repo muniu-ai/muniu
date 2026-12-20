@@ -51,6 +51,9 @@ async function peer(secret, botId) {
             if (frame.body.bot_id !== botId || frame.body.secret !== secret) throw new Error();
             authenticated = true; connections++;
             send({ headers: frame.headers, errcode: 0 });
+            send({ cmd: 'aibot_msg_callback', headers: { req_id: 'unmapped-' + connections },
+              body: { aibotid: botId, msgid: 'unmapped-source', chattype: 'group', chatid: 'isolated-group', from: { userid: 'unmapped' },
+                msgtype: 'text', text: { content: 'UNVERIFIED_SENDER_PAYLOAD' } } });
             send({ cmd: 'aibot_msg_callback', headers: { req_id: 'wire-' + connections },
               body: { aibotid: botId, msgid: 'same-message', chattype: 'single', from: { userid: 'synthetic-user' },
                 msgtype: 'text', text: { content: 'SYNTHETIC_PRIVATE_INBOUND' } } });
@@ -82,8 +85,9 @@ export async function exerciseWecom({ create, now, advance }) {
     const repository = createEnterpriseEventRepository({ store, cas, keyProvider, allowExecutionEvents: true });
     const identity = new EnterpriseIdentityService({ repository, now });
     const operating = new EnterpriseOperatingService({ store, repository, now });
-    const registry = new EnterpriseWecomRegistry({ store, repository, now, bridge: operating.bridge });
-    return { identity, registry, store, jobs, ingress: new EnterpriseWecomIngress({ registry, operating }) };
+    const registry = new EnterpriseWecomRegistry({ store, repository, now, bridge: operating.bridge,
+      registerSource: (tx, actor, connection) => { operating.registerSourceInTransaction(tx, actor, EnterpriseWecomIngress.source(connection)); } });
+    return { identity, registry, store, jobs, operating, ingress: new EnterpriseWecomIngress({ registry, operating }) };
   };
   const first = build(), second = build();
   const provision = async tenantId => {
@@ -98,7 +102,8 @@ export async function exerciseWecom({ create, now, advance }) {
   const tenantId = actor.tenantId;
   const config = { id: 'channel', expectedStreamVersion: 0, corpId: 'synthetic-org', botId: 'synthetic-bot',
     credentialRef: 'version-one', enabled: true };
-  await first.registry.configure(actor, workspaceId, 'register', config);
+  const connection = await first.registry.configure(actor, workspaceId, 'register', config);
+  assert.ok((await second.operating.inspect(actor, workspaceId)).sources.some(s => s.id === first.ingress.source(connection).id));
   await assert.rejects(second.registry.configure(other.actor, other.workspaceId, 'collision', config), { code: 'WECOM_BOT_ALREADY_BOUND' });
   await first.registry.bindMember(actor, workspaceId, config.id, 'bind', { expectedStreamVersion: 0, userId: 'synthetic-user', principalId: 'owner' });
   const claim = async (instance, workerId) => {
@@ -127,6 +132,9 @@ export async function exerciseWecom({ create, now, advance }) {
     await assert.rejects(first.registry.assertLease(tenantId, workspaceId, config.id, lease));
     await session(second, takeover);
     const accepted = await first.store.transact(tenantId, tx => tx.listProjections(WECOM_INGRESS.message));
+    const quarantined = await second.store.transact(tenantId, tx => tx.listProjections('wecom.quarantine'));
+    assert.equal(quarantined.length, 1);
+    assert.ok(!JSON.stringify(quarantined).includes('UNVERIFIED_SENDER_PAYLOAD'));
     assert.equal(accepted.length, 1);
     assert.equal(accepted[0].message, 'SYNTHETIC_PRIVATE_INBOUND');
     assert.equal(accepted[0].status, 'needs_scope');
@@ -140,7 +148,7 @@ export async function exerciseWecom({ create, now, advance }) {
     await first.registry.configure(actor, workspaceId, 'disable', { ...config, expectedStreamVersion: 2, credentialRef: 'version-two', enabled: false });
     await assert.rejects(first.registry.assertLease(tenantId, workspaceId, config.id, rotated));
     const events = JSON.stringify(await first.store.readEvents(tenantId, 0, 1000));
-    assert.ok(!events.includes('SYNTHETIC_PRIVATE_INBOUND') && !events.includes('synthetic-user') && !events.includes(secret));
-    return { ...channel.stats(), accepted: accepted.length, syntheticChannel: true };
+    assert.ok(!events.includes('UNVERIFIED_SENDER_PAYLOAD') && !events.includes('SYNTHETIC_PRIVATE_INBOUND') && !events.includes('synthetic-user') && !events.includes(secret));
+    return { ...channel.stats(), accepted: accepted.length, quarantined: quarantined.length, syntheticChannel: true };
   } finally { await channel.close(); }
 }

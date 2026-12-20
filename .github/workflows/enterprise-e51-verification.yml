@@ -62,6 +62,10 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Compile the pinned runtime for the recovery exercise
         run: node scripts/build-v2-runtime.mjs
+      - name: Verify Keycloak before starting the disposable cluster
+        run: |
+          node --test --test-concurrency=1 scripts/test/keycloak-drill.test.mjs
+          npm run verify:enterprise-keycloak
       - name: Check image identity, limits and isolation
         run: |
           npm run verify:helm

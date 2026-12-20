@@ -4,11 +4,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { StoragePort, StoredJob } from '@mn/storage';
 import { EnterpriseError } from '@mn/enterprise-services';
 import { WECOM_CONNECTION_JOB_KIND } from './enterprise-wecom-registry.js';
-import { connectWecom, type ConnectionOptions } from './enterprise-wecom-transport.js';
+import { wecomNoticeKind, type EnterpriseWecomNotices } from './enterprise-wecom-notices.js';
+import { connectWecom, type ConnectionOptions, type DeliverApprovedNotice } from './enterprise-wecom-transport.js';
 
 type Options = Pick<ConnectionOptions, 'registry' | 'ingress' | 'lookup' | 'open'> & {
   readonly jobs: Pick<StoragePort, 'claimJob' | 'renewJobLease' | 'failJob'>;
   readonly now: () => string;
+  readonly notices?: EnterpriseWecomNotices;
   readonly renewMs?: number;
   readonly reconnectMs?: number;
 };
@@ -18,6 +20,8 @@ export class EnterpriseWecomConnector {
   private readonly worker = 'wecom-' + randomUUID();
   private readonly shutdown = new AbortController();
   private readonly active = new Map<string, Promise<void>>();
+  private readonly channels = new Map<string, { tenantId: string; deliver: DeliverApprovedNotice }>();
+  private delivering?: Promise<void>;
   private claiming?: Promise<'started' | 'idle'>;
   private readonly renew: number;
   constructor(private readonly options: Options) {
@@ -27,9 +31,29 @@ export class EnterpriseWecomConnector {
   }
   get activeCount() { return this.active.size; }
   async pollOnce(): Promise<'started' | 'idle'> {
-    if (this.shutdown.signal.aborted || this.claiming || this.active.size >= 16) return 'idle';
+    if (this.shutdown.signal.aborted || this.claiming) return 'idle';
+    if (!this.delivering && this.channels.size) {
+      this.delivering = this.pollNotices().catch(() => {
+        // An interrupted commitment is recovered by the next valid holder, never re-sent.
+      }).finally(() => { this.delivering = undefined; });
+    }
+    if (this.active.size >= 16) return 'idle';
     this.claiming = this.claim();
     try { return await this.claiming; } finally { this.claiming = undefined; }
+  }
+  private async pollNotices(): Promise<void> {
+    const { jobs, now } = this.options;
+    for (const [kind, channel] of this.channels) {
+      if (this.shutdown.signal.aborted) return;
+      const job = await jobs.claimJob(this.worker, now(), { tenantId: channel.tenantId, kinds: [kind] });
+      if (!job) continue;
+      if (this.shutdown.signal.aborted || this.channels.get(kind) !== channel) return;
+      if (job.tenantId !== channel.tenantId || job.kind !== kind || job.leaseOwner !== this.worker
+          || job.status !== 'leased' || typeof job.payload.noticeId !== 'string')
+        throw new EnterpriseError('NOTICE_JOB_MISMATCH', 409);
+      await channel.deliver(job.payload.noticeId, { jobId: job.id, workerId: this.worker,
+        fencingToken: job.fencingToken, occurredAt: now() });
+    }
   }
   private async claim(): Promise<'started' | 'idle'> {
     const { jobs, now } = this.options;
@@ -65,7 +89,16 @@ export class EnterpriseWecomConnector {
         await verify();
         const started = Date.now();
         try {
-          await connectWecom({ registry, ingress, lookup, open, tenantId: job.tenantId, workspaceId, connectionId, lease, signal });
+          const kind = wecomNoticeKind(job.tenantId, workspaceId, connectionId);
+          const notices = this.options.notices && {
+            service: this.options.notices,
+            bind: (deliver: DeliverApprovedNotice) => {
+              const channel = { tenantId: job.tenantId, deliver };
+              this.channels.set(kind, channel);
+              return () => { if (this.channels.get(kind) === channel) this.channels.delete(kind); };
+            },
+          };
+          await connectWecom({ registry, ingress, lookup, open, notices, tenantId: job.tenantId, workspaceId, connectionId, lease, signal });
         } catch (error) {
           if (signal.aborted) break;
           if (error instanceof EnterpriseError && ['WECOM_AUTH_REJECTED', 'WECOM_SESSION_REPLACED'].includes(error.code)) {
@@ -85,6 +118,7 @@ export class EnterpriseWecomConnector {
   async close(): Promise<void> {
     this.shutdown.abort();
     await this.claiming?.catch(() => {});
+    await this.delivering;
     for (const session of this.active.values()) await session;
   }
 }

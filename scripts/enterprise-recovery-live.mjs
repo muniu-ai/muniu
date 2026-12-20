@@ -111,7 +111,7 @@ async function exercise(lab, audit) {
       advance: () => delay(31000),
     });
     for (const pool of connectorPools) await close(pool);
-    assert.deepEqual(channel, { connections: 2, heartbeats: 2, accepted: 1, syntheticChannel: true });
+    assert.deepEqual(channel, { connections: 2, heartbeats: 2, accepted: 1, quarantined: 1, syntheticChannel: true });
     mark('CONNECTOR_FAILOVER');
     const snapshot = await service.repository.readSnapshot(actor.tenantId);
     const facts = { task: { generation: 2 }, approval: { decision: 'approved', version: 4 },
@@ -198,6 +198,10 @@ async function exercise(lab, audit) {
     assert.equal(recoveredMessages.length, 1);
     assert.ok(recoveredMessages[0].status === 'needs_scope' && recoveredMessages[0].message === 'SYNTHETIC_PRIVATE_INBOUND');
     assert.equal((await target.store.transact('connector-b', tx => tx.listProjections('wecom.message'))).length, 0);
+    const removed = await target.store.transact('connector-a', tx => tx.listProjections('wecom.quarantine'));
+    assert.equal(removed.length, 1);
+    assert.ok(!JSON.stringify(removed).includes('UNVERIFIED_SENDER_PAYLOAD'));
+    assert.equal((await target.store.transact('connector-b', tx => tx.listProjections('wecom.quarantine'))).length, 0);
     mark('CONNECTOR_RESTORED');
     for (const [id, value] of Object.entries(facts)) assert.deepEqual(await read(target.store, id), { id, streamVersion: 1, ...value });
     await assertOffline();

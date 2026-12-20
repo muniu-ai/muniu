@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
+import type { KernelJobLeaseAssertion } from '@mn/kernel';
+import type { EnterpriseWecomNotices } from './enterprise-wecom-notices.js';
 import { EnterpriseError } from '@mn/enterprise-services';
 import type { EnterpriseWecomIngress } from './enterprise-wecom-ingress.js';
 import type { EnterpriseWecomRegistry, WecomConnectionLease } from './enterprise-wecom-registry.js';
@@ -41,7 +43,9 @@ export function wecomEnvironment(bindings: unknown, env: NodeJS.ProcessEnv): Wec
   };
 }
 
+export type DeliverApprovedNotice = (id: string, lease: KernelJobLeaseAssertion) => Promise<unknown>;
 export interface ConnectionOptions {
+  readonly notices?: { service: EnterpriseWecomNotices; bind: (deliver: DeliverApprovedNotice) => () => void };
   readonly registry: EnterpriseWecomRegistry;
   readonly ingress: EnterpriseWecomIngress;
   readonly lookup: WecomCredentialLookup;
@@ -77,8 +81,18 @@ export async function connectWecom(options: ConnectionOptions): Promise<void> {
   const scope = await registry.credentialScope(tenantId, workspaceId, connectionId, lease);
   if (signal.aborted) return;
   let secret: string;
-  try { secret = await lookup(scope); }
-  catch { throw failure('WECOM_CREDENTIAL_UNAVAILABLE'); }
+  const reading = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  let cancelled!: () => void;
+  try {
+    const cancel = new Promise<never>((_, reject) => {
+      cancelled = () => reject(failure('WECOM_CREDENTIAL_UNAVAILABLE'));
+      reading.addEventListener('abort', cancelled, { once: true });
+    });
+    secret = await Promise.race([lookup(scope), cancel]);
+  } catch {
+    if (signal.aborted) return;
+    throw failure('WECOM_CREDENTIAL_UNAVAILABLE');
+  } finally { reading.removeEventListener('abort', cancelled); }
   if (signal.aborted) return;
   if (!valid(secret)) throw failure('WECOM_CREDENTIAL_UNAVAILABLE');
   await verify();
@@ -93,12 +107,16 @@ export async function connectWecom(options: ConnectionOptions): Promise<void> {
   const done = new Promise<void>(resolve => { wake = resolve; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let outstanding: { id: string; auth: boolean } | undefined;
+  let unbind: (() => void) | undefined;
+  const receipts = new Map<string, (receipt?: unknown) => void>();
   const stop = (reason?: string) => {
     if (finished) return;
     finished = true;
     if (reason) error = failure(reason);
     clearTimeout(timer);
     secret = '';
+    unbind?.();
+    for (const settle of receipts.values()) settle();
     messages.close();
     wake();
   };
@@ -140,6 +158,10 @@ export async function connectWecom(options: ConnectionOptions): Promise<void> {
         stop('WECOM_SESSION_REPLACED');
       return;
     }
+    if (frame.cmd === undefined && receipts.has(frame.headers.req_id)) {
+      receipts.get(frame.headers.req_id)!(frame);
+      return;
+    }
     if (frame.cmd !== undefined || !outstanding || frame.headers.req_id !== outstanding.id) return;
     const auth = outstanding.auth;
     outstanding = undefined;
@@ -148,6 +170,25 @@ export async function connectWecom(options: ConnectionOptions): Promise<void> {
     if (auth) {
       consuming = ingress.consumeAuthenticatedSocket(tenantId, workspaceId, connectionId, lease, messages, signal)
         .then(() => stop(), () => stop('WECOM_INGRESS_CLOSED'));
+      const notices = options.notices;
+      if (notices) {
+        // Expose only the committed-job entry point. Neither the destination nor the text is caller-supplied.
+        unbind = notices.bind(async (id, job) => {
+          if (finished || signal.aborted || socket.readyState !== 1) throw failure('WECOM_CHANNEL_CLOSED');
+          return notices.service.dispatch(tenantId, id, job, lease, async packet => {
+            const key = packet.headers.req_id;
+            if (finished || signal.aborted || socket.readyState !== 1 || receipts.has(key)) throw failure('WECOM_CHANNEL_CLOSED');
+            return new Promise(resolve => {
+              const timer = setTimeout(() => settle(), timeout);
+              const settle = (receipt?: unknown) => {
+                clearTimeout(timer); receipts.delete(key); resolve(receipt);
+              };
+              receipts.set(key, settle);
+              try { socket.send(JSON.stringify(packet)); } catch { settle(); }
+            });
+          });
+        });
+      }
     }
     timer = setTimeout(() => { void send(false); }, interval);
   };

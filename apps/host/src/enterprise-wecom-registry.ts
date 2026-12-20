@@ -23,7 +23,8 @@ const view = (value: Connection): WecomConnectionView => ({ id: value.id, tenant
 /** Private Host control plane. Transport and notification execution remain separate from registry admission. */
 export class EnterpriseWecomRegistry {
   readonly bridge: EnterpriseKernelBridge;
-  constructor(readonly options: { store: KernelStore; repository: EnterpriseEventRepository; now?: () => string; bridge?: EnterpriseKernelBridge }) {
+  constructor(readonly options: { store: KernelStore; repository: EnterpriseEventRepository; now?: () => string; bridge?: EnterpriseKernelBridge;
+    registerSource?: (tx: KernelTransaction, actor: EnterpriseActor, connection: WecomConnectionView) => void }) {
     if (options.bridge && (options.bridge.options.store !== options.store || options.bridge.options.repository !== options.repository))
       throw new EnterpriseError('WECOM_TRANSACTION_SCOPE_MISMATCH', 503);
     this.bridge = options.bridge ?? new EnterpriseKernelBridge(options);
@@ -112,6 +113,7 @@ export class EnterpriseWecomRegistry {
           botId: input.botId, credentialRef: input.credentialRef, credentialVersion: old ? old.credentialVersion + Number(old.credentialRef !== input.credentialRef) : 1, enabled: input.enabled };
         const connection = input.enabled ? { ...value, jobId: this.enqueueConnectionJob(tx, value, actor.principalId) } : value;
         this.record(tx, namespaces.connection, id, connection, actor.principalId, 'wecom.connection_configured');
+        if (connection.enabled) this.options.registerSource?.(tx, actor, view(connection));
         return view(connection);
       });
     }).catch((error: unknown) => {

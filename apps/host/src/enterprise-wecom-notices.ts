@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { Approval, Execution, ExecutionAuthority, Job, ToolCallCommitment, ToolCallIntent } from '@mn/contracts';
+import { EnterpriseError, type EnterpriseActor } from '@mn/enterprise-services';
+import { AgentOsKernel, assertApprovalUsable, assertCurrentApprovalAuthorization, assertCurrentExecutionAuthorization,
+  authorityAllowsIntent, commitBudgetReservation, markBudgetUnknown, releaseBudget, reserveBudget, settleBudget, recordToolAdmission, sha256, type KernelJobLeaseAssertion, type KernelTransaction } from '@mn/kernel';
+import type { EnterpriseGoalService } from './enterprise-goals.js';
+import type { EnterpriseOperatingService } from './enterprise-operating.js';
+import type { EnterpriseWecomIngress } from './enterprise-wecom-ingress.js';
+import type { WecomConnectionLease } from './enterprise-wecom-registry.js';
+import { ENTERPRISE_AGENT_PREFIX } from './enterprise-kernel-bridge.js';
+
+export const WECOM_NOTICE_JOB = 'enterprise.wecom.notice';
+export const wecomNoticeKind = (tenant: string, workspace: string, connection: string) =>
+  WECOM_NOTICE_JOB + '.' + sha256([tenant, workspace, connection]);
+const noCharge = { tokens: 0, costMinorUnits: '0', currency: 'CNY' } as const;
+const namespace = 'wecom.notice';
+const toolId = 'wecom.send_employee_notice';
+type State = 'awaiting_approval' | 'queued' | 'committed' | 'accepted_by_channel' | 'needs_reconciliation' | 'blocked' | 'not_sent';
+interface Notice {
+  readonly id: string; readonly streamVersion: number; readonly tenantId: string; readonly workspaceId: string;
+  readonly connectionId: string; readonly owner: EnterpriseActor; readonly messageId: string; readonly goalId: string; readonly goalVersion: number;
+  readonly operationKey: string; readonly digest: string; readonly executionId: string; readonly approvalId: string;
+  readonly expiresAt: string; readonly commitFence?: number; readonly reservationId?: string; readonly status: State; readonly jobId?: string; readonly receiptDigest?: string;
+}
+interface Packet {
+  readonly cmd: 'aibot_send_msg'; readonly headers: { readonly req_id: string };
+  readonly body: { readonly chatid: string; readonly msgtype: 'markdown'; readonly markdown: { readonly content: string } };
+}
+interface ReceiptReference {
+  readonly tenantId: string; readonly workspaceId: string; readonly connectionId: string;
+  readonly operationKey: string; readonly digest: string;
+}
+export type WecomReceiptReader = (reference: ReceiptReference) => Promise<(ReceiptReference & {
+  readonly outcome: 'accepted_by_channel' | 'not_sent'; readonly evidenceDigest: string;
+}) | undefined>;
+interface Options {
+  /** Independently verified operator audit only. No local absence or transport error proves non-execution. */
+  readonly readVerifiedReceipt?: WecomReceiptReader;
+  readonly operating: EnterpriseOperatingService; readonly goals: EnterpriseGoalService;
+  readonly ingress: EnterpriseWecomIngress; readonly origin: string;
+}
+const reject = (code: string): never => { throw new EnterpriseError(code, 409); };
+const view = (n: Notice) => ({ id: n.id, operationKey: n.operationKey, status: n.status, streamVersion: n.streamVersion, digest: n.digest });
+const owner = (a: EnterpriseActor) => ({ tenantId: a.tenantId, principalId: a.principalId, sessionEpoch: a.sessionEpoch });
+
+/** Internal port only. Delivery always requires a separate human decision over this exact revision. */
+export class EnterpriseWecomNotices {
+  private readonly kernel: AgentOsKernel;
+  private readonly content: string;
+  constructor(private readonly options: Options) {
+    const url = new URL(options.origin);
+    if (url.origin !== options.origin || url.protocol !== 'https:' || options.ingress.registry.bridge !== options.operating.bridge
+        || options.goals.options.operating !== options.operating) reject('WECOM_NOTICE_CONFIG_INVALID');
+    this.content = '木牛工作台有新进展，请登录后查看。' + url.origin + '/#attention';
+    this.kernel = new AgentOsKernel(options.operating.bridge.store, { now: () => options.operating.now() });
+  }
+  private get(tx: KernelTransaction, tenant: string, id: string): Notice {
+    const notice = tx.getProjection<Notice>(namespace, id);
+    if (!notice || notice.id !== id || notice.tenantId !== tenant) throw new EnterpriseError('NOTICE_NOT_FOUND', 404);
+    return notice;
+  }
+  private checkOwner(tx: KernelTransaction, actor: EnterpriseActor, n: Notice) {
+    this.options.operating.actor(tx, actor, n.workspaceId);
+    if (sha256(owner(actor)) !== sha256(n.owner)) throw new EnterpriseError('NOTICE_FORBIDDEN', 403);
+  }
+  private target(tx: KernelTransaction, actor: EnterpriseActor, goalId: string, version: number,
+    messageId: string, connection?: WecomConnectionLease) {
+    const { goals, operating, ingress } = this.options;
+    const goal = goals.require(tx, goalId);
+    operating.actor(tx, actor, goal.workspaceId);
+    if (goal.streamVersion !== version || sha256(owner(actor)) !== sha256(owner(goal.owner)))
+      reject('NOTICE_GOAL_CHANGED');
+    goals.assertCurrent(tx, goal);
+    const destination = ingress.noticeDestination(tx, goal, messageId, connection);
+    return { ...destination, workspaceId: goal.workspaceId,
+      digest: sha256({ goalId, version, messageId, destination, content: this.content, toolId }) };
+  }
+  private intent(execution: Execution, authority: ExecutionAuthority, goalId: string, digest: string, expiresAt: string): ToolCallIntent {
+    const resourceRefs = [{ namespace: 'wecom.notice.goal', resourceId: goalId, digest }];
+    return { id: execution.id + ':notice', executionId: execution.id, generation: 1, toolId, toolVersion: '1',
+      effectClass: 'external_side_effect', intent: '向原企业微信会话发送无业务正文的工作台提示',
+      normalizedArguments: { goalId, digest }, argumentsDigest: sha256({ goalId, digest }),
+      resourceRefs, resourcesDigest: sha256(resourceRefs), authorityCommitment: authority.commitment, expiresAt };
+  }
+  private write(tx: KernelTransaction, n: Notice, status: State, patch: Partial<Notice> = {}) {
+    return this.options.operating.record<Notice>(tx, namespace, { ...n, ...patch, status, streamVersion: n.streamVersion + 1 },
+      n.owner.principalId, 'wecom.notice_' + status);
+  }
+  async read(actor: EnterpriseActor, id: string) {
+    return this.options.operating.bridge.store.transact(actor.tenantId, tx => {
+      const notice = this.get(tx, actor.tenantId, id);
+      this.checkOwner(tx, actor, notice);
+      tx.beforeCommit!(() => this.checkOwner(tx, actor, notice));
+      return view(notice);
+    });
+  }
+  async prepare(actor: EnterpriseActor, input: { goalId: string; expectedGoalVersion: number; messageId: string }) {
+    const { goalId, expectedGoalVersion: version, messageId } = structuredClone(input);
+    const { operating, goals } = this.options;
+    const { tenantId, principalId } = actor;
+    return operating.bridge.store.transact(tenantId, tx => {
+      const id = sha256([tenantId, goalId, messageId]);
+      const prior = tx.getProjection<Notice>(namespace, id);
+      if (prior) {
+        this.checkOwner(tx, actor, prior);
+        if (prior.goalVersion !== version) reject('NOTICE_GOAL_CHANGED');
+        return view(prior);
+      }
+      const { workspaceId, connectionId, digest } = this.target(tx, actor, goalId, version, messageId);
+      tx.beforeCommit!(() => {
+        if (this.target(tx, actor, goalId, version, messageId).digest !== digest) reject('NOTICE_GOAL_CHANGED');
+      });
+      const key = 'notice-' + id;
+      const ttl = Math.min(900000, Date.parse(goals.require(tx, goalId).spec.budget.deadline) - Date.parse(operating.now()));
+      if (!Number.isSafeInteger(ttl) || ttl <= 0) reject('NOTICE_EXPIRED');
+      const expiresAt = new Date(Date.parse(operating.now()) + ttl).toISOString();
+      const thread = this.kernel.createThreadInTransaction(tx, tenantId, principalId, key,
+        { workspaceId, pluginId: 'business', subject: '企业微信工作台提示' });
+      const agent = ENTERPRISE_AGENT_PREFIX + key;
+      const execution = this.kernel.createExecutionInTransaction(tx, tenantId, principalId, key, {
+        workspaceId, pluginId: 'business', agentDefinitionId: 'business.wecom-notice', modelBindingId: 'none',
+        threadId: thread.id, executionPrincipalId: agent,
+        authority: { workspaceId, principalId: agent, toolIds: [toolId], autoAllowedEffects: [],
+          dataScopes: [{ namespace: 'wecom.notice.goal', resourceId: goalId, digest }],
+          budget: { maxSubagentDepth: 0, maxSubagents: 0, maxTokens: 0, maxCostMinorUnits: '0', currency: 'CNY', maxDurationMs: ttl } },
+      });
+      this.kernel.commandExecutionInTransaction(tx, tenantId, principalId, key, execution.id, execution.streamVersion, 'start');
+      const authority = tx.getProjection<ExecutionAuthority>('authority', execution.authorityId)!;
+      const approval = this.kernel.requestToolApprovalInTransaction(tx, tenantId, principalId, key,
+        this.intent(execution, authority, goalId, digest, expiresAt));
+      if (approval.mode !== 'approval') throw new EnterpriseError('NOTICE_APPROVAL_REQUIRED', 403);
+      return view(operating.record<Notice>(tx, namespace, { id, tenantId, workspaceId, connectionId, owner: owner(actor), streamVersion: 1,
+        goalId, goalVersion: version, messageId, digest, operationKey: key, executionId: execution.id,
+        approvalId: approval.approval.id, status: 'awaiting_approval', expiresAt }, principalId, 'wecom.notice_prepared'));
+    });
+  }
+  async approve(actor: EnterpriseActor, id: string, expectedVersion: number, digest: string) {
+    const { operating } = this.options;
+    const { tenantId, principalId } = actor;
+    return operating.bridge.store.transact(tenantId, tx => {
+      const n = this.get(tx, tenantId, id);
+      this.checkOwner(tx, actor, n);
+      const verify = () => {
+        if (n.digest !== digest || this.target(tx, actor, n.goalId, n.goalVersion, n.messageId).digest !== digest)
+          reject('NOTICE_APPROVAL_STALE');
+      };
+      verify(); tx.beforeCommit!(verify);
+      if (n.status !== 'awaiting_approval' || n.streamVersion !== expectedVersion) reject('STREAM_VERSION_CONFLICT');
+      const approval = tx.getProjection<Approval>('approval', n.approvalId)!;
+      if (approval.executionId !== n.executionId || approval.workspaceId !== n.workspaceId) reject('NOTICE_APPROVAL_STALE');
+      this.kernel.decideApprovalInTransaction(tx, tenantId, principalId, n.operationKey, approval.id,
+        approval.streamVersion, 'approve_once');
+      const jobId = 'wecom-notice:' + id, now = operating.now();
+      const accountId = this.options.goals.require(tx, n.goalId).accountId;
+      if (!accountId) throw new EnterpriseError('NOTICE_ACCOUNT_UNAVAILABLE', 409);
+      const reservation = reserveBudget(tx, { tenantId, workspaceId: n.workspaceId, principalId,
+        occurredAt: now, accountId, operationKey: n.operationKey, amount: noCharge });
+      if (reservation.status !== 'reserved') reject('NOTICE_BUDGET_ALREADY_USED');
+      const job: Job & { workspaceId: string } = { id: jobId, tenantId, workspaceId: n.workspaceId, streamVersion: 1,
+        kind: wecomNoticeKind(tenantId, n.workspaceId, n.connectionId),
+        payload: { noticeId: id, executionId: n.executionId }, status: 'available', attempts: 0,
+        availableAt: now, fencingToken: 0, idempotencyKey: n.operationKey, createdAt: now, updatedAt: now };
+      tx.putJob(job);
+      operating.record(tx, 'job', job, principalId, 'job.queued');
+      return view(this.write(tx, n, 'queued', { jobId, reservationId: reservation.id }));
+    });
+  }
+  async reconcile(actor: EnterpriseActor, id: string, expectedVersion: number) {
+    const { operating, readVerifiedReceipt } = this.options;
+    if (!readVerifiedReceipt) throw new EnterpriseError('NOTICE_AUDIT_NOT_CONFIGURED', 503);
+    const { store } = operating.bridge;
+    const scope = (tx: KernelTransaction) => {
+      const n = this.get(tx, actor.tenantId, id);
+      operating.actor(tx, actor, n.workspaceId, true);
+      if (n.streamVersion !== expectedVersion || n.status !== 'needs_reconciliation') reject('NOTICE_NOT_PENDING');
+      const { tenantId, workspaceId, connectionId, operationKey, digest } = n;
+      return { tenantId, workspaceId, connectionId, operationKey, digest };
+    };
+    const expected = await store.transact(actor.tenantId, tx => {
+      const result = scope(tx);
+      tx.beforeCommit!(() => { scope(tx); });
+      return result;
+    });
+    const receipt = structuredClone(await readVerifiedReceipt(Object.freeze({ ...expected })));
+    if (!receipt || !['accepted_by_channel', 'not_sent'].includes(receipt.outcome)
+        || typeof receipt.evidenceDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(receipt.evidenceDigest)
+        || (Object.keys(expected) as (keyof ReceiptReference)[]).some(key => receipt[key] !== expected[key]))
+      throw new EnterpriseError('NOTICE_EVIDENCE_MISMATCH', 409);
+    return store.transact(actor.tenantId, tx => {
+      if (sha256(scope(tx)) !== sha256(expected)) reject('NOTICE_NOT_PENDING');
+      const n = this.get(tx, actor.tenantId, id), now = operating.now();
+      tx.beforeCommit!(() => { operating.actor(tx, actor, n.workspaceId, true); });
+      const execution = tx.getProjection<Execution>('execution', n.executionId);
+      if (!execution || execution.status !== 'needs_reconciliation' || execution.tenantId !== n.tenantId
+          || execution.workspaceId !== n.workspaceId) throw new EnterpriseError('NOTICE_EXECUTION_MISMATCH', 409);
+      settleBudget(tx, { tenantId: n.tenantId, workspaceId: n.workspaceId, principalId: n.owner.principalId,
+        operationKey: n.operationKey, reservationId: n.reservationId!, occurredAt: now, usage: noCharge,
+        evidenceDigest: receipt.evidenceDigest });
+      recordToolAdmission(tx, execution, execution.id + ':notice', 'settled', now);
+      operating.record(tx, 'execution', { ...execution, streamVersion: execution.streamVersion + 1,
+        status: receipt.outcome === 'accepted_by_channel' ? 'completed' : 'failed', updatedAt: now },
+        actor.principalId, 'execution.reconciled');
+      return view(operating.record<Notice>(tx, namespace, { ...n, status: receipt.outcome, streamVersion: n.streamVersion + 1,
+        receiptDigest: receipt.evidenceDigest }, actor.principalId, 'wecom.notice_reconciled'));
+    });
+  }
+
+  private async blockUnsent(tenantId: string, id: string, claimed: KernelJobLeaseAssertion) {
+    const { operating } = this.options;
+    await operating.bridge.store.transact(tenantId, tx => {
+      const n = this.get(tx, tenantId, id);
+      if (n.status !== 'queued' || n.jobId !== claimed.jobId) return;
+      const now = operating.now();
+      tx.assertJobLease!({ ...claimed, occurredAt: now });
+      const execution = tx.getProjection<Execution>('execution', n.executionId)!;
+      if (execution.status !== 'running' || tx.getProjection('toolAdmission', execution.id + ':' + execution.id + ':notice'))
+        reject('NOTICE_STATE_INVALID');
+      releaseBudget(tx, { tenantId, workspaceId: n.workspaceId, principalId: n.owner.principalId,
+        reservationId: n.reservationId!, occurredAt: now, operationKey: n.operationKey });
+      this.kernel.commandExecutionInTransaction(tx, tenantId, n.owner.principalId,
+        n.operationKey + ':stop', execution.id, execution.streamVersion, 'cancel');
+      this.write(tx, n, 'blocked');
+      tx.settleJob!({ ...claimed, occurredAt: now, outcome: 'failed', value: { code: 'NOTICE_PERMISSION_CHANGED' } });
+    });
+  }
+
+  async dispatch(tenantId: string, id: string, job: KernelJobLeaseAssertion, connection: WecomConnectionLease,
+    post: (packet: Packet) => Promise<unknown>) {
+    const { operating } = this.options;
+    const store = operating.bridge.store;
+    const claimed = structuredClone(job), session = structuredClone(connection);
+    const commit = await store.transact(tenantId, tx => {
+      const n = this.get(tx, tenantId, id);
+      if (n.jobId !== claimed.jobId) reject('NOTICE_JOB_MISMATCH');
+      if (n.status === 'committed' && n.commitFence !== undefined && claimed.fencingToken > n.commitFence) {
+        tx.assertJobLease!({ ...claimed, occurredAt: operating.now() });
+        return undefined;
+      }
+      if (n.status !== 'queued') reject('NOTICE_ALREADY_COMMITTED');
+      const current = tx.getProjection<Job>('job', claimed.jobId);
+      if (!current || current.kind !== wecomNoticeKind(tenantId, n.workspaceId, n.connectionId) || current.payload.noticeId !== id || current.payload.executionId !== n.executionId
+          || current.tenantId !== tenantId || current.workspaceId !== n.workspaceId) reject('NOTICE_JOB_MISMATCH');
+      const execution = tx.getProjection<Execution>('execution', n.executionId)!;
+      const authority = tx.getProjection<ExecutionAuthority>('authority', execution.authorityId)!;
+      const approval = tx.getProjection<Approval>('approval', n.approvalId)!;
+      const intent = this.intent(execution, authority, n.goalId, n.digest, n.expiresAt);
+      const stored = tx.getProjection<ToolCallCommitment>('toolIntent', intent.id)!;
+      const verify = () => {
+        tx.assertJobLease!({ ...claimed, occurredAt: operating.now() });
+        const target = this.target(tx, n.owner, n.goalId, n.goalVersion, n.messageId, session);
+        if (target.digest !== n.digest || execution.status !== 'running' || execution.generation !== 1
+            || execution.initiatedBy !== n.owner.principalId || execution.workspaceId !== n.workspaceId
+            || execution.tenantId !== tenantId || approval.decidedBy !== n.owner.principalId
+            || approval.workspaceId !== n.workspaceId || approval.tenantId !== tenantId
+            || authorityAllowsIntent(authority, intent) !== 'approval') reject('NOTICE_APPROVAL_STALE');
+        assertCurrentExecutionAuthorization(tx, execution);
+        assertCurrentApprovalAuthorization(tx, approval);
+        assertApprovalUsable(approval, { ...stored, normalizedArguments: intent.normalizedArguments }, intent, operating.now());
+        return target.chatId;
+      };
+      const chatid = verify();
+      tx.beforeCommit!(() => { verify(); });
+      if (!n.reservationId) throw new EnterpriseError('NOTICE_ACCOUNT_UNAVAILABLE', 409);
+      commitBudgetReservation(tx, { tenantId, workspaceId: n.workspaceId, principalId: n.owner.principalId,
+        occurredAt: operating.now(), operationKey: n.operationKey, reservationId: n.reservationId });
+      recordToolAdmission(tx, execution, intent.id, 'started', operating.now());
+      this.write(tx, n, 'committed', { commitFence: claimed.fencingToken });
+      return { cmd: 'aibot_send_msg' as const, headers: { req_id: n.operationKey },
+        body: { chatid, msgtype: 'markdown' as const, markdown: { content: this.content } } };
+    }).catch(async (error: unknown) => {
+      if (error instanceof EnterpriseError && ['WECOM_MEMBER_MAPPING_UNAVAILABLE', 'NOTICE_PERMISSION_CHANGED',
+        'NOTICE_SOURCE_UNAVAILABLE', 'NOTICE_GOAL_CHANGED', 'NOTICE_APPROVAL_STALE', 'NOTICE_CONNECTION_CHANGED',
+        'GOAL_AUTHORIZATION_CHANGED', 'OBJECT_ACCESS_DENIED'].includes(error.code)) {
+        await this.blockUnsent(tenantId, id, claimed);
+      }
+      throw error;
+    });
+    // Only a matching positive server receipt establishes acceptance. No retries.
+    let receipt: unknown;
+    if (commit) {
+      try { receipt = await post(structuredClone(commit)); } catch { /* Unknown outcome is retained. */ }
+    }
+    const ack = receipt as { cmd?: unknown; headers?: { req_id?: string }; errcode?: number } | undefined;
+    const success = !!commit && ack?.cmd === undefined && ack?.headers?.req_id === commit.headers.req_id && ack?.errcode === 0;
+    return store.transact(tenantId, tx => {
+      const n = this.get(tx, tenantId, id);
+      if (n.status !== 'committed' || n.jobId !== claimed.jobId) reject('NOTICE_ALREADY_COMMITTED');
+      const now = operating.now();
+      tx.assertJobLease!({ ...claimed, occurredAt: now });
+      const execution = tx.getProjection<Execution>('execution', n.executionId)!;
+      const status = success ? 'accepted_by_channel' as const : 'needs_reconciliation' as const;
+      const budget = { tenantId, workspaceId: n.workspaceId, principalId: n.owner.principalId,
+        operationKey: n.operationKey, reservationId: n.reservationId!, occurredAt: now };
+      const receiptDigest = sha256({ operationKey: n.operationKey, code: 0 });
+      if (success) {
+        recordToolAdmission(tx, execution, execution.id + ':notice', 'settled', now);
+        settleBudget(tx, { ...budget, usage: noCharge, evidenceDigest: receiptDigest });
+      } else markBudgetUnknown(tx, budget);
+      operating.record(tx, 'execution', { ...execution, status: success ? 'completed' : 'needs_reconciliation',
+        streamVersion: execution.streamVersion + 1, updatedAt: now }, execution.initiatedBy,
+        success ? 'execution.completed' : 'execution.needs_reconciliation');
+      const updated = this.write(tx, n, status, success ? { receiptDigest } : {});
+      tx.settleJob!({ ...claimed, occurredAt: now, outcome: success ? 'completed' : 'failed', value: { status } });
+      return view(updated);
+    });
+  }
+}

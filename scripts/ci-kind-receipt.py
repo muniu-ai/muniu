@@ -68,7 +68,7 @@ for line in job.stdout:
         if (proof.get('jointRecovery') == 'builtin' and proof.get('cleaned') is True
                 and all(type(proof.get(k)) is int for k in ('rpoMs', 'rtoMs', 'objectCount', 'restoredFacts'))
                 and 0 <= proof['rpoMs'] <= 900000 and 0 < proof['rtoMs'] <= 14400000
-                and proof.get('channel') == {'connections': 2, 'heartbeats': 2, 'accepted': 1, 'syntheticChannel': True}
+                and proof.get('channel') == {'connections': 2, 'heartbeats': 2, 'accepted': 1, 'quarantined': 1, 'syntheticChannel': True}
                 and proof['objectCount'] > 0 and proof['restoredFacts'] == 5):
             rounds += 1
             print('Builtin restore', rounds, 'RPO(ms)', proof['rpoMs'], 'RTO(ms)', proof['rtoMs'],

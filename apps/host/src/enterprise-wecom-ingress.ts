@@ -4,7 +4,9 @@ import type { WorkerJobHandler } from '@mn/worker';
 import type { Job } from '@mn/contracts';
 import { EnterpriseError, type EnterpriseActor } from '@mn/enterprise-services';
 import { appendKernelEvent, sha256, type KernelJobLeaseAssertion, type KernelTransaction } from '@mn/kernel';
-import { OPERATING, type EnterpriseOperatingService, type OperatingPolicy, type OperatingSource } from './enterprise-operating.js';
+import type { EnterpriseGoalRecord } from './enterprise-goals.js';
+import type { EvaluationAttempt } from './enterprise-evaluation.js';
+import { OPERATING, type EnterpriseOperatingService, type OperatingPolicy, type OperatingSource, type OperatingTrigger, type OperatingBatch } from './enterprise-operating.js';
 import { parseWecomTextRequest } from './enterprise-wecom-protocol.js';
 import type { EnterpriseWecomRegistry, WecomConnectionLease, WecomConnectionView, WecomResolvedMember } from './enterprise-wecom-registry.js';
 
@@ -14,7 +16,7 @@ const system = 'enterprise-system:wecom';
 interface RecordBase { id: string; tenantId: string; workspaceId: string; streamVersion: number; }
 interface Message extends RecordBase {
   connectionId: string; lease: WecomConnectionLease; member: WecomResolvedMember; policyDigest?: string;
-  userId: string; sourceEventId: string; sourceOccurredAt: string | null; receivedAt: string; message: string;
+  chatId: string; chatType: 'single' | 'group'; userId: string; sourceEventId: string; sourceOccurredAt: string | null; receivedAt: string; message: string;
   digest: string; status: 'needs_scope' | 'queued' | 'admitted' | 'needs_review';
 }
 interface Observation { id: string; state: 'connected' | 'disconnected'; reasonCode?: string; }
@@ -38,7 +40,8 @@ export class EnterpriseWecomIngress {
     if (this.registry.bridge !== this.operating.bridge) throw new EnterpriseError('WECOM_TRANSACTION_SCOPE_MISMATCH', 503);
   }
 
-  source(connection: WecomConnectionView): OperatingSource {
+  source(connection: WecomConnectionView): OperatingSource { return EnterpriseWecomIngress.source(connection); }
+  static source(connection: WecomConnectionView): OperatingSource {
     const { tenantId, workspaceId, corpId, botId } = connection;
     return { tenantId, workspaceId, kind: 'wecom', id: 'wecom:' + sha256([tenantId, workspaceId, corpId, botId]) };
   }
@@ -56,6 +59,38 @@ export class EnterpriseWecomIngress {
     catch (error) { if (!(error instanceof EnterpriseError) || error.status >= 500) throw error; }
   }
 
+  /** Derive the recipient exclusively from the protected, admitted source. */
+  noticeDestination(tx: KernelTransaction, goal: EnterpriseGoalRecord, messageId: string, current?: WecomConnectionLease) {
+    const message = tx.getProjection<Message>(WECOM_INGRESS.message, messageId);
+    if (!message || message.status !== 'admitted' || message.tenantId !== goal.tenantId || message.workspaceId !== goal.workspaceId
+      || message.member.actor.principalId !== goal.owner.principalId || message.member.actor.sessionEpoch !== goal.owner.sessionEpoch
+      || !message.chatId || !['single', 'group'].includes(message.chatType)
+      || (message.chatType === 'single' && message.chatId !== message.userId)) throw new EnterpriseError('NOTICE_SOURCE_UNAVAILABLE', 403);
+    const { tenantId, workspaceId, connectionId, userId, lease } = message;
+    if (current && (current.configurationVersion !== lease.configurationVersion || current.credentialVersion !== lease.credentialVersion))
+      throw new EnterpriseError('NOTICE_CONNECTION_CHANGED', 409);
+    const connection = this.registry.connectionInTransaction(tx, tenantId, workspaceId, connectionId, current ?? lease);
+    const member = this.registry.memberInTransaction(tx, tenantId, workspaceId, connectionId, connection.corpId, userId);
+    const source = this.source(connection), policy = this.scope(tx, source, member.actor);
+    if (!policy || policy.notification !== 'source' || sha256(policy) !== message.policyDigest
+        || sha256(member) !== sha256(message.member) || goal.policyOrigin?.id !== policy.id
+        || goal.policyOrigin.version !== policy.streamVersion || !goal.initialEvaluation)
+      throw new EnterpriseError('NOTICE_PERMISSION_CHANGED', 403);
+    const evaluation = tx.getProjection<EvaluationAttempt>('operating.evaluation', goal.initialEvaluation.id);
+    const batch = evaluation && tx.getProjection<OperatingBatch>(OPERATING.batch, evaluation.batchId);
+    if (!batch || !evaluation || evaluation.goalId !== goal.id || evaluation.status !== 'completed'
+        || evaluation.tenantId !== tenantId || evaluation.workspaceId !== workspaceId
+        || batch.tenantId !== tenantId || batch.workspaceId !== workspaceId || batch.policyId !== policy.id
+        || batch.policyVersion !== policy.streamVersion || batch.owner.principalId !== goal.owner.principalId
+        || !batch.triggerIds.some(id => {
+          const trigger = tx.getProjection<OperatingTrigger>(OPERATING.trigger, id);
+          return trigger?.tenantId === tenantId && trigger.workspaceId === workspaceId && trigger.status === 'received'
+            && trigger.sourceId === source.id && trigger.sourceEventId === message.sourceEventId && trigger.eventType === 'wecom.request';
+        })) throw new EnterpriseError('NOTICE_SOURCE_UNAVAILABLE', 403);
+    return { chatId: message.chatId, chatType: message.chatType, connectionId, credentialVersion: connection.credentialVersion,
+      messageDigest: message.digest, mappingId: member.mappingId, mappingVersion: member.mappingVersion };
+  }
+
   async receive(tenantId: string, workspaceId: string, connectionId: string, lease: WecomConnectionLease, raw: string) {
     const original = structuredClone(lease);
     return this.registry.bridge.store.transact(tenantId, tx => {
@@ -64,7 +99,17 @@ export class EnterpriseWecomIngress {
       const { requestId: _transportId, ...input } = parseWecomTextRequest(raw, connection);
       const messageId = sha256([tenantId, input.corpId, input.botId, input.sourceEventId]), digest = sha256(input);
       const resolve = () => this.registry.memberInTransaction(tx, tenantId, workspaceId, connectionId, input.corpId, input.userId);
-      const member = resolve();
+      const blocked = tx.getProjection<RecordBase>('wecom.quarantine', messageId);
+      if (blocked) return { messageId, status: 'quarantined' as const, duplicate: true };
+      let member: WecomResolvedMember;
+      try { member = resolve(); }
+      catch (error) {
+        if (!(error instanceof EnterpriseError) || error.code !== 'WECOM_MEMBER_MAPPING_UNAVAILABLE') throw error;
+        if (tx.getProjection<Message>(WECOM_INGRESS.message, messageId)) throw new EnterpriseError('WECOM_MESSAGE_CONFLICT', 409);
+        tx.beforeCommit!(() => { verify(); });
+        record(tx, 'wecom.quarantine', { id: messageId, tenantId, workspaceId, streamVersion: 1 }, 'wecom.unmapped_message_quarantined');
+        return { messageId, status: 'quarantined' as const, duplicate: false };
+      }
       tx.beforeCommit!(() => {
         verify();
         if (sha256(resolve()) !== sha256(member)) throw new EnterpriseError('WECOM_MEMBER_MAPPING_UNAVAILABLE', 403);
@@ -220,6 +265,10 @@ export class EnterpriseWecomIngress {
       record(tx, WECOM_INGRESS.observation, observation, 'wecom.connection_observed');
       const earlier = tx.getProjection<State>(WECOM_INGRESS.state, source.id), gaps = structuredClone(earlier?.gaps ?? []);
       const observedAt = this.operating.now();
+      if (input.state === 'connected' && earlier?.status === 'connected' && sha256(earlier.lease) !== sha256(original)) {
+        // A hard stop cannot write a disconnect event. The last observation is the conservative lower bound.
+        gaps.push({ from: earlier.observedAt, until: observedAt, completeness: 'unknown' });
+      }
       if (input.state === 'disconnected' && earlier?.status !== 'disconnected') gaps.push({ from: observedAt, until: null, completeness: 'unknown' });
       if (input.state === 'connected' && gaps.at(-1)?.until === null) gaps.at(-1)!.until = observedAt;
       const state: State = { id: source.id, tenantId, workspaceId, streamVersion: (earlier?.streamVersion ?? 0) + 1, status: input.state, observedAt, gaps, lease: original };

@@ -18,5 +18,5 @@ test('两个接入实例对接真实回环 WebSocket，身份、去重、接管�
   t.after(async () => { await store.close(); await rm(root, { recursive: true, force: true }); });
   const result = await exerciseWecom({ create: () => ({ store, jobs: store, ...projectionJournal }),
     now: () => now().toISOString(), advance: () => { offset += 31000; } });
-  assert.deepEqual(result, { connections: 2, heartbeats: 2, accepted: 1, syntheticChannel: true });
+  assert.deepEqual(result, { connections: 2, heartbeats: 2, accepted: 1, quarantined: 1, syntheticChannel: true });
 });
