@@ -2,6 +2,19 @@ name: enterprise-e71-recovery
 on:
   push:
     branches: [codex/enterprise-e5-1-ci]
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'plugins/**'
+      - 'deploy/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'package-lock.json'
+      - 'scripts/**/*recovery*'
+      - 'scripts/**/*kind*'
+      - 'scripts/**/postgres-*'
+      - 'scripts/enterprise-*'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

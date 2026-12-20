@@ -1,0 +1,38 @@
+name: enterprise-e71-keycloak
+on:
+  push:
+    branches: [codex/enterprise-e5-1-ci]
+    paths:
+      - 'scripts/**/*keycloak*'
+      - '.github/workflows/enterprise-e71-keycloak.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: enterprise-e51-verification
+  cancel-in-progress: false
+jobs:
+  keycloak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+      NODE_OPTIONS: --max-old-space-size=768
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 22.19.0
+          package-manager-cache: false
+      - name: Install locked tools and dependencies
+        run: |
+          test -z "$(docker ps -q)"
+          npm install --global npm@11.10.1 --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test --test-concurrency=1 scripts/test/keycloak-drill.test.mjs
+      - name: Compile the Host and its dependencies
+        run: node scripts/build-v2-runtime.mjs
+      - name: Exercise real Keycloak login in sandboxed Chrome
+        run: npm run verify:enterprise-keycloak

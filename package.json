@@ -61,6 +61,7 @@
     "verify:enterprise-dependencies": "node scripts/enterprise-e2e.mjs --with-compose",
     "verify:enterprise-e2e": "node scripts/enterprise-e2e.mjs --with-compose",
     "verify:helm": "node scripts/verify-helm-chart.mjs",
+    "verify:enterprise-keycloak": "node scripts/verify-keycloak.mjs",
     "verify:enterprise-recovery": "python3 scripts/ci-kind-receipt.py --recovery",
     "review:enterprise-recovery": "node scripts/enterprise-recovery-evidence.mjs",
     "verify:kind:isolated": "python3 scripts/verify-kind-isolated.py",
