@@ -178,6 +178,7 @@ export interface KernelTransactionLike {
   readonly protectedFactStorage?: boolean;
   getStreamVersion?(aggregateType: string, aggregateId: string): number;
   beforeCommit?(check: () => void): void;
+  claimExclusiveResource?(input: import('@mn/contracts').ExclusiveResourceClaimInput): import('@mn/contracts').ExclusiveResourceClaimReceipt;
   appendEvent(request: EventAppendRequest): KernelEventV1;
   getProjection<T>(namespace: string, id: string): T | undefined;
   listProjections<T>(namespace: string): readonly T[];

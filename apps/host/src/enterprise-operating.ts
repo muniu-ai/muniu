@@ -472,7 +472,11 @@ export class EnterpriseOperatingService {
       return this.change(tx, actor, input.workspaceId, key, ['source', input], () => {
         const old = tx.getProjection<SourceState>(OPERATING.source, input.id);
         if (old) { const { streamVersion: _v, ...prior } = old; if (sha256(prior) !== sha256(input)) throw new EnterpriseError('SOURCE_BINDING_CONFLICT', 409); return old; }
-        return this.record(tx, OPERATING.source, { ...input, streamVersion: 1 }, actor.principalId, 'operating.source_registered');
+        const source = this.record(tx, OPERATING.source, { ...input, streamVersion: 1 }, actor.principalId, 'operating.source_registered');
+        // Push sources need a stable checkpoint even before their first accepted message.
+        if (input.kind === 'wecom') this.record(tx, OPERATING.cursor, { ...input, cursor: null, streamVersion: 1,
+          failures: 0, nextPollAt: this.now() }, actor.principalId, 'operating.cursor_initialized');
+        return source;
       });
     });
   }
@@ -570,6 +574,7 @@ export class EnterpriseOperatingService {
       this.record(tx, OPERATING.trigger, trigger, 'enterprise-system:router', 'operating.source_received'); accepted++;
       const deliveredPolicies = new Set<string>();
       if (status === 'received') for (const subscription of tx.listProjections<OperatingSubscription>(OPERATING.subscription).filter(s => s.workspaceId === source.workspaceId && s.sourceIds.includes(source.id) && s.status === 'active'
+        && (source.kind !== 'wecom' || s.owner.principalId === input.senderPrincipalId)
         && input.objectRefs.every(r => s.sources.some(s => objectKey(s.reference) === objectKey(r))))) {
         try {
           const target = subscription.goalId ? tx.getProjection<{ scopeId?: string; status: string; owner: EnterpriseActor; spec: { budget: { deadline: string } } }>('enterprise-work.goal', subscription.goalId) : undefined;
@@ -595,12 +600,29 @@ export class EnterpriseOperatingService {
     }
     return { accepted, duplicate };
   }
+  /** Called inside the protected transaction settling the connector's leased job. */
+  admitWecomRequest(tx: KernelTransaction, source: OperatingSource, policy: OperatingPolicy,
+    input: { sourceEventId: string; senderPrincipalId: string; message: string; messageId: string }): void {
+    const stored = tx.getProjection<SourceState>(OPERATING.source, source.id);
+    const active = tx.getProjection<OperatingPolicy>(OPERATING.policy, policyKey(source.workspaceId, policy.id));
+    if (source.kind !== 'wecom' || stored?.kind !== 'wecom' || stored.workspaceId !== source.workspaceId || stored.tenantId !== source.tenantId
+      || !active || sha256(active) !== sha256(policy) || !policy.sourceIds.includes(source.id) || !policy.eventTypes.includes('wecom.request')
+      || this.currentPolicy(tx, active).principalId !== input.senderPrincipalId) throw new EnterpriseError('WECOM_POLICY_CHANGED', 409);
+    const routed = this.route(tx, source, [{ id: input.sourceEventId, type: 'wecom.request', origin: 'external',
+      senderPrincipalId: input.senderPrincipalId, message: input.message, objectRefs: active.sources.map(item => item.reference) }], active.id);
+    if (routed.accepted !== 1) throw new EnterpriseError('WECOM_MESSAGE_CONFLICT', 409);
+    const prior = tx.getProjection<OperatingCursor>(OPERATING.cursor, source.id);
+    this.record(tx, OPERATING.cursor, { ...source, streamVersion: (prior?.streamVersion ?? 0) + 1,
+      cursor: input.messageId, failures: 0, nextPollAt: new Date(Date.parse(this.now()) + 300_000).toISOString() },
+    'enterprise-system:router', 'operating.cursor_advanced');
+  }
   /** The composition root gives this port only to an authenticated, tenant-bound adapter. */
   ingress(binding: OperatingSource) {
     const source = structuredClone(binding);
     const bound = (tx: KernelTransaction) => { const stored = tx.getProjection<SourceState>(OPERATING.source, source.id); if (!stored || stored.tenantId !== source.tenantId || stored.workspaceId !== source.workspaceId || stored.kind !== source.kind) throw new EnterpriseError('SOURCE_BINDING_CONFLICT', 409); };
     const cursor = async (): Promise<OperatingCursor> => this.bridge.store.transact(source.tenantId, tx => { bound(tx); return tx.getProjection<OperatingCursor>(OPERATING.cursor, source.id) ?? { ...source, streamVersion: 0, cursor: null, nextPollAt: this.now(), failures: 0 }; });
     const receive = async (input: { expectedCursor: string | null; nextCursor: string; events: readonly OperatingSourceEvent[] }, pollLease?: number) => {
+      if (source.kind === 'wecom') throw new EnterpriseError('WECOM_AUTHENTICATED_INGRESS_REQUIRED', 403);
       if (!text(input.nextCursor) || (input.expectedCursor !== null && !text(input.expectedCursor)) || !Array.isArray(input.events) || input.events.length > 100) throw new EnterpriseError('SOURCE_BATCH_INVALID', 400);
       return this.bridge.store.transact(source.tenantId, tx => {
         bound(tx);

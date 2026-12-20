@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { guardedTransaction, PROTECTED_CORE_PROJECTION_NAMESPACES } from '@mn/contracts';
+import { guardedTransaction, PROTECTED_CORE_PROJECTION_NAMESPACES, assertExclusiveResourceIndex, exclusiveResourceEvent, exclusiveResourceKey,
+  replayExclusiveResourceClaims, validateExclusiveResourceClaim, ExclusiveResourceError, EXCLUSIVE_RESOURCE_EVENT, EXCLUSIVE_RESOURCE_AGGREGATE,
+  type ExclusiveResourceClaimInput, type ExclusiveResourceClaimReceipt, type ExclusiveResourceOwnership } from '@mn/contracts';
 
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
@@ -108,6 +110,16 @@ const SQLITE_SCHEMA = `
     value_json text not null check (json_valid(value_json)),
     updated_at text not null,
     primary key (tenant_id, namespace, projection_key)
+  ) strict, without rowid;
+
+  create table if not exists exclusive_resource_claims (
+    namespace text not null check (length(namespace) between 1 and 100),
+    resource_key text not null check (length(resource_key) = 64 and resource_key not glob '*[^0-9a-f]*'),
+    tenant_id text not null,
+    owner_type text not null check (length(owner_type) between 1 and 100),
+    owner_id text not null check (length(owner_id) between 1 and 200),
+    claim_event_id text not null unique references events(event_id),
+    primary key (namespace, resource_key)
   ) strict, without rowid;
 
   create table if not exists jobs (
@@ -244,7 +256,7 @@ export class SqliteStorage implements StoragePort {
       insert into storage_meta (key, value) values ('schema_version', '1')
       on conflict(key) do nothing
     `).run();
-    serializeAsyncMethods(this, ["initialize", "listTenantIds", "transact", "commit", "readEvents", "readEventHistory", "rebuildJournalProjections", "rebuildProjections",
+    serializeAsyncMethods(this, ["initialize", "listTenantIds", "transact", "commit", "readEvents", "readEventHistory", "rebuildJournalProjections", "rebuildProjections", "rebuildExclusiveResourceClaims",
       "advanceRetentionFloor", "getProjection", "listOutbox", "getApproval", "claimJob", "completeJob",
       "renewJobLease", "failJob", "interruptJob", "markNeedsReconciliation", "getJob", "gcLocalOrphans", "upgradeCoreProjectionProtection", "close"]);
   }
@@ -270,6 +282,48 @@ export class SqliteStorage implements StoragePort {
   }
 
   async initialize(): Promise<void> {}
+
+  #exclusiveHistory(): ReadonlyMap<string, ExclusiveResourceOwnership> {
+    try {
+      const rows = this.#database.prepare('SELECT * FROM events ORDER BY tenant_id, position').iterate();
+      const events = (function* () { for (const row of rows) yield rowToEvent(row as RecordRow); })();
+      const heads = (this.#database.prepare('SELECT tenant_id, next_position, previous_digest FROM tenant_heads ORDER BY tenant_id').all() as RecordRow[])
+        .map(row => ({ tenantId: String(row.tenant_id), position: safePosition(row.next_position) - 1, ...(row.previous_digest === null ? {} : { digest: String(row.previous_digest) }) }));
+      return replayExclusiveResourceClaims(events, this.#hmacKey, heads);
+    } catch { throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_HISTORY_INVALID'); }
+  }
+  #exclusiveIndex(): readonly ExclusiveResourceOwnership[] {
+    return (this.#database.prepare('SELECT namespace, resource_key, tenant_id, owner_type, owner_id, claim_event_id FROM exclusive_resource_claims ORDER BY namespace, resource_key').all() as RecordRow[])
+      .map(row => ({ namespace: String(row.namespace), resourceKey: String(row.resource_key), tenantId: String(row.tenant_id),
+        ownerAggregateType: String(row.owner_type), ownerAggregateId: String(row.owner_id), claimEventId: String(row.claim_event_id) }));
+  }
+  #writeExclusiveOwner(owner: ExclusiveResourceOwnership): void {
+    this.#database.prepare('INSERT INTO exclusive_resource_claims(namespace,resource_key,tenant_id,owner_type,owner_id,claim_event_id) VALUES(?,?,?,?,?,?)')
+      .run(owner.namespace, owner.resourceKey, owner.tenantId, owner.ownerAggregateType, owner.ownerAggregateId, owner.claimEventId);
+  }
+  #claimExclusiveResource(tenantId: string, raw: ExclusiveResourceClaimInput): ExclusiveResourceClaimReceipt {
+    const input = validateExclusiveResourceClaim(raw), claims = this.#exclusiveHistory();
+    assertExclusiveResourceIndex(this.#exclusiveIndex(), claims);
+    const previous = claims.get(exclusiveResourceKey(input.namespace, input.resourceKey));
+    if (previous) {
+      if (previous.tenantId !== tenantId || previous.ownerAggregateType !== input.ownerAggregateType || previous.ownerAggregateId !== input.ownerAggregateId) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_CONFLICT');
+      return { claimed: true };
+    }
+    const event = this.#appendEvent(exclusiveResourceEvent(tenantId, input), this.#now().toISOString(), true);
+    this.#writeExclusiveOwner({ namespace: input.namespace, resourceKey: input.resourceKey, tenantId,
+      ownerAggregateType: input.ownerAggregateType, ownerAggregateId: input.ownerAggregateId, claimEventId: event.id });
+    return { claimed: true };
+  }
+  /** Global ownership is reconstructed only from complete authenticated histories, never from its cache rows. */
+  async rebuildExclusiveResourceClaims(): Promise<{ readonly count: number }> {
+    this.#assertOpen(); this.#database.exec('begin immediate');
+    try {
+      const claims = this.#exclusiveHistory();
+      this.#database.exec('DELETE FROM exclusive_resource_claims');
+      for (const owner of claims.values()) this.#writeExclusiveOwner(owner);
+      this.#database.exec('commit'); return { count: claims.size };
+    } catch (error) { this.#database.exec('rollback'); throw error; }
+  }
 
   /** Called only during cold start, before the state owner exposes HTTP or starts its Worker. */
   async gcLocalOrphans(options: { readonly lock: LocalStateLock; readonly keyProvider: KeyProvider }): Promise<{
@@ -337,6 +391,7 @@ export class SqliteStorage implements StoragePort {
     try {
       const transaction: KernelTransactionLike = {
         protectedFactStorage: this.#projectionJournal?.namespaces.includes("*non-core") === true && PROTECTED_CORE_PROJECTION_NAMESPACES.every(name => this.#projectionJournal!.namespaces.includes(name)),
+        claimExclusiveResource: input => this.#claimExclusiveResource(tenantId, input),
         getStreamVersion: (type,id) => {
           const row = this.#database.prepare('select stream_version from stream_heads where tenant_id = ? and aggregate_type = ? and aggregate_id = ?').get(tenantId,type,id) as RecordRow | undefined;
           return row ? safePosition(row.stream_version) : 0;
@@ -617,7 +672,8 @@ export class SqliteStorage implements StoragePort {
     return parseJson<StorageCommitResult>(row.response_json);
   }
 
-  #appendEvent(request: EventAppendRequest, occurredAt: string): KernelEventV1 {
+  #appendEvent(request: EventAppendRequest, occurredAt: string, ownership = false): KernelEventV1 {
+    if (!ownership && (request.type === EXCLUSIVE_RESOURCE_EVENT || request.aggregateType === EXCLUSIVE_RESOURCE_AGGREGATE)) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_INVALID');
     this.#database.prepare(`
       insert into tenant_heads (tenant_id, next_position, previous_digest, retention_floor)
       values (?, 1, null, 1)

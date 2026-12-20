@@ -6,8 +6,12 @@ import type {
   KernelEventV1,
   Job,
   Execution,
+  ExclusiveResourceClaimInput,
+  ExclusiveResourceClaimReceipt,
+  ExclusiveResourceOwnership,
 } from "@mn/contracts";
-import { computeEventDigest, computeEventHmac, guardedTransaction } from "@mn/contracts";
+import { computeEventDigest, computeEventHmac, guardedTransaction, assertExclusiveResourceIndex, exclusiveResourceEvent, exclusiveResourceKey,
+  replayExclusiveResourceClaims, validateExclusiveResourceClaim, ExclusiveResourceError, EXCLUSIVE_RESOURCE_EVENT, EXCLUSIVE_RESOURCE_AGGREGATE } from "@mn/contracts";
 import { StreamVersionConflictError } from "./errors.js";
 import { appendKernelEvent } from './projections.js';
 
@@ -74,6 +78,8 @@ export interface KernelTransaction {
   readonly protectedFactStorage?: boolean;
   getStreamVersion?(aggregateType: string, aggregateId: string): number;
   beforeCommit?(check: () => void): void;
+  /** Globally claims an immutable resource and records its authenticated fact in this same transaction. */
+  claimExclusiveResource?(input: ExclusiveResourceClaimInput): ExclusiveResourceClaimReceipt;
   appendEvent(request: EventAppendRequest): KernelEventV1;
   getProjection<T>(namespace: string, id: string): T | undefined;
   listProjections<T>(namespace: string): readonly T[];
@@ -119,6 +125,7 @@ interface MemoryState {
   streamVersions: Map<string, number>;
   jobs: Map<string, KernelJobWrite>;
   outbox: Map<string, KernelOutboxWrite>;
+  exclusiveResources: Map<string, ExclusiveResourceOwnership>;
 }
 
 function cloneState(state: MemoryState): MemoryState {
@@ -130,6 +137,7 @@ function cloneState(state: MemoryState): MemoryState {
     streamVersions: new Map(state.streamVersions),
     jobs: new Map(state.jobs),
     outbox: new Map(state.outbox),
+    exclusiveResources: new Map(state.exclusiveResources),
   };
 }
 
@@ -142,6 +150,7 @@ export class InMemoryKernelStore implements KernelStore {
     streamVersions: new Map(),
     jobs: new Map(),
     outbox: new Map(),
+    exclusiveResources: new Map(),
   };
 
   constructor(
@@ -152,9 +161,8 @@ export class InMemoryKernelStore implements KernelStore {
   async transact<T>(tenantId: string, work: (transaction: KernelTransaction) => T): Promise<T> {
     const staged = cloneState(this.state);
     let ordinal = 0;
-    const transaction: KernelTransaction = {
-      getStreamVersion: (type,id) => staged.streamVersions.get(`${tenantId}:${type}:${id}`) ?? 0,
-      appendEvent: (request) => {
+    const append = (request: EventAppendRequest, ownership = false): KernelEventV1 => {
+        if (!ownership && (request.type === EXCLUSIVE_RESOURCE_EVENT || request.aggregateType === EXCLUSIVE_RESOURCE_AGGREGATE)) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_INVALID');
         if (request.tenantId !== tenantId) throw new Error("事务不能跨租户写入");
         const streamKey = `${tenantId}:${request.aggregateType}:${request.aggregateId}`;
         const actual = staged.streamVersions.get(streamKey) ?? 0;
@@ -190,6 +198,22 @@ export class InMemoryKernelStore implements KernelStore {
         staged.positions.set(tenantId, position);
         staged.streamVersions.set(streamKey, actual + 1);
         return event;
+    };
+    const transaction: KernelTransaction = {
+      getStreamVersion: (type,id) => staged.streamVersions.get(`${tenantId}:${type}:${id}`) ?? 0,
+      appendEvent: request => append(request),
+      claimExclusiveResource: raw => {
+        const input = validateExclusiveResourceClaim(raw), claims = replayExclusiveResourceClaims(staged.events, this.hmacKey);
+        assertExclusiveResourceIndex([...staged.exclusiveResources.values()], claims);
+        const key = exclusiveResourceKey(input.namespace, input.resourceKey), previous = claims.get(key);
+        if (previous) {
+          if (previous.tenantId !== tenantId || previous.ownerAggregateType !== input.ownerAggregateType || previous.ownerAggregateId !== input.ownerAggregateId) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_CONFLICT');
+          return { claimed: true };
+        }
+        const event = append(exclusiveResourceEvent(tenantId, input), true);
+        staged.exclusiveResources.set(key, { namespace: input.namespace, resourceKey: input.resourceKey, tenantId,
+          ownerAggregateType: input.ownerAggregateType, ownerAggregateId: input.ownerAggregateId, claimEventId: event.id });
+        return { claimed: true };
       },
       getProjection: <T>(namespace: string, id: string) =>
         staged.projections.get(`${tenantId}:${namespace}:${id}`) as T | undefined,
@@ -303,6 +327,12 @@ export class InMemoryKernelStore implements KernelStore {
 
   async readEventHistory(tenantId: string, afterPosition: number, limit: number): Promise<EventPage> {
     return this.readEvents(tenantId, afterPosition, limit);
+  }
+
+  async rebuildExclusiveResourceClaims(): Promise<{ readonly count: number }> {
+    const claims = replayExclusiveResourceClaims(this.state.events, this.hmacKey);
+    this.state.exclusiveResources = new Map(claims);
+    return { count: claims.size };
   }
 
   async listTenantIds(): Promise<readonly string[]> {

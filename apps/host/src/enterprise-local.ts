@@ -9,6 +9,10 @@ import type { EvaluationModel } from './enterprise-evaluation.js';
 import { EnterpriseEvaluationRuntime } from './enterprise-evaluation.js';
 import { AgentOsWorker } from '@mn/worker';
 import { reduceIdentityEvents } from '@mn/enterprise-services';
+import { EnterpriseWecomConnector } from './enterprise-wecom-connector.js';
+import type { WecomCredentialLookup } from './enterprise-wecom-transport.js';
+import { EnterpriseWecomRegistry } from './enterprise-wecom-registry.js';
+import { EnterpriseWecomIngress, WECOM_INGRESS_JOB_KIND } from './enterprise-wecom-ingress.js';
 import { EnterpriseOperatingService } from './enterprise-operating.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -39,7 +43,9 @@ async function hmacKey(account: string, existing: boolean): Promise<Buffer> {
   if (key.length !== 32) throw new Error('ENTERPRISE_KEY_INVALID');
   return key;
 }
-export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions, 'repository' | 'executionRuntime' | 'businessProviders' | 'operating' | 'evaluation' | 'goals'> {
+export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions, 'repository' | 'executionRuntime' | 'businessProviders' | 'operating' | 'evaluation' | 'goals' | 'wecom' | 'wecomIngress'> {
+  readonly enableWecomIngress?: boolean;
+  readonly wecomCredentials?: WecomCredentialLookup;
   readonly operatingBackground?: boolean;
   readonly evaluationOptions?: Omit<ConstructorParameters<typeof EnterpriseEvaluationRuntime>[0], 'operating' | 'protection'> & { readonly modelsFor?: (tenantId: string, workspaceId: string) => readonly EvaluationModel[] };
   readonly executionProviders?: Pick<ConstructorParameters<typeof EnterpriseExecutionRuntime>[0], 'resolveProvider' | 'usageForReceipt'>;
@@ -117,13 +123,16 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     };
     businessProviders = new EnterpriseProviderService({ store, repository, execution: executionRuntime, protection: { cas, keyProvider: keys.keyProvider },
       now: options.now, salesClientFor, salesActionEnabled });
+    const wecom = options.enableWecomIngress === true
+      ? new EnterpriseWecomRegistry({ store, repository, now: options.now, bridge: operating.bridge }) : undefined;
+    const wecomIngress = wecom ? new EnterpriseWecomIngress({ registry: wecom, operating }) : undefined;
     const evaluation = new EnterpriseEvaluationRuntime({ operating, protection: { cas, keyProvider: keys.keyProvider }, modelFor: options.evaluationOptions?.modelFor ?? (() => undefined), secretStore: options.evaluationOptions?.secretStore ?? { async read() { throw new EnterpriseError('MODEL_CREDENTIAL_UNAVAILABLE', 503); } }, ...options.evaluationOptions });
     const goals = new EnterpriseGoalService({ operating, modelsFor: options.evaluationOptions?.modelsFor ?? ((tenant, workspace) => { const model = options.evaluationOptions?.modelFor(tenant, workspace); return model ? [model] : []; }) });
     const taskRuntime = new EnterpriseTaskRuntime({ goals, protection: { cas, keyProvider: keys.keyProvider }, secretStore: evaluation.options.secretStore, invoke: options.evaluationOptions?.invoke, quote: options.evaluationOptions?.quote });
     const workflows = new EnterpriseWorkflowService({ operating });
     const knowledge = new EnterpriseKnowledgeService({ operating, protection: { cas, keyProvider: keys.keyProvider } });
     const artifacts = new EnterpriseArtifactService({ goals, knowledge }), experiences = new EnterpriseExperienceService({ artifacts, knowledge });
-    host = createEnterpriseHost({ ...options, repository, federation, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
+    host = createEnterpriseHost({ ...options, repository, wecom, wecomIngress, federation, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
     for (const organization of options.organizations) {
       if (options.providers[organization.tenantId]?.issuer !== organization.issuer) throw new Error('OIDC_PROVISIONING_ISSUER_MISMATCH');
       await host.identity.provision(organization);
@@ -133,14 +142,19 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     const activeHost = host, activeStore = store;
     let closed = false, cycle: Promise<void> | undefined;
     const stop = new AbortController();
+    const connector = wecom && wecomIngress && options.wecomCredentials
+      ? new EnterpriseWecomConnector({ registry: wecom, ingress: wecomIngress, jobs: activeStore,
+        lookup: options.wecomCredentials, now: () => operating.now() }) : undefined;
     const worker = new AgentOsWorker({ id: 'enterprise-local-' + marker.instanceId, store: evaluation.workerStore(activeStore), now: () => new Date(options.now?.() ?? new Date().toISOString()),
       lock: { engineLockDigest: 'in-process', expectedEngineLockDigest: 'in-process', pluginLockDigest: 'in-process', expectedPluginLockDigest: 'in-process' },
       handlers: { 'enterprise.evaluation': evaluation.workerHandler(), 'enterprise.task': taskRuntime.workerHandler(),
-        'provider.action.execute': executionRuntime.workerHandler(), [SALES_SOURCE_READ_JOB]: createSalesSourceReadWorkerHandler({ operating, clientFor: salesClientFor }) } });
+        'provider.action.execute': executionRuntime.workerHandler(), [SALES_SOURCE_READ_JOB]: createSalesSourceReadWorkerHandler({ operating, clientFor: salesClientFor }),
+        ...(wecomIngress ? { [WECOM_INGRESS_JOB_KIND]: wecomIngress.workerHandler() } : {}) } });
     const runOperatingCycle = () => {
       if (closed) return Promise.resolve();
       if (cycle) return cycle;
       cycle = (async () => {
+        await connector?.pollOnce();
         const tenants = options.organizations.map(o => o.tenantId);
         for (const tenant of tenants) {
           const identity = reduceIdentityEvents(await repository.read(tenant));
@@ -161,8 +175,9 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     let operatingError: string | undefined;
     const timer = options.operatingBackground ? setInterval(() => { void runOperatingCycle().then(() => { operatingError = undefined; }, () => { operatingError = 'OPERATING_CYCLE_FAILED'; }); }, 5000) : undefined;
     timer?.unref();
-    return { ...host, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences, taskRuntime, runOperatingCycle, operatingHealth: () => ({ ready: !operatingError, ...(operatingError ? { code: operatingError } : {}) }), address, stateRoot: root, async close() {
+    return { ...host, wecom, wecomIngress, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences, taskRuntime, runOperatingCycle, operatingHealth: () => ({ ready: !operatingError, ...(operatingError ? { code: operatingError } : {}) }), address, stateRoot: root, async close() {
       if (closed) return; closed = true; if (timer) clearInterval(timer); stop.abort(); await cycle?.catch(() => {});
+      await connector?.close();
       try { await activeHost.close(); } finally { try { await activeStore.close(); } finally { lock.release(); } }
     } };
   } catch (error) {

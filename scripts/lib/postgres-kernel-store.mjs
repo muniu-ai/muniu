@@ -2,12 +2,20 @@
 
 import { scopePostgresPool } from "@mn/storage";
 import { randomUUID } from "node:crypto";
+import { EXCLUSIVE_RESOURCE_AGGREGATE, EXCLUSIVE_RESOURCE_EVENT, ExclusiveResourceError,
+  exclusiveResourceEvent, exclusiveResourceKey, replayExclusiveResourceClaims, validateExclusiveResourceClaim } from "@mn/contracts";
 import { createProjectionFacts, CORE_PROJECTION_NAMESPACES, replayCoreProjections, guardedTransaction, PROTECTED_CORE_PROJECTION_NAMESPACES } from "@mn/contracts";
 
 import { assertProtectedIdempotencyState, assertIdempotencyReplayCoverage, assertProtectedCoreProjectionState, prepareCoreProjectionProtectionUpgrade, computeEventDigest, computeEventHmac, POSTGRES_SCHEMA_SQL, captureProjectionJournal, prepareJournalRebuild, isJournalNamespace, assertEventPageIntegrity } from "@mn/storage";
 
 const ENTERPRISE_SCHEMA_SQL = `
 ${POSTGRES_SCHEMA_SQL}
+
+-- The claim event itself is authoritative. No second ownership table is maintained.
+create unique index if not exists resource_ownership_global on mn_v2.events (aggregate_id)
+  where aggregate_type = 'resource.ownership';
+create unique index if not exists resource_ownership_stream on mn_v2.stream_heads (aggregate_id)
+  where aggregate_type = 'resource.ownership';
 
 create table if not exists mn_v2.runtime_locks (
   singleton boolean primary key default true check (singleton),
@@ -229,11 +237,30 @@ export class PostgresKernelStore {
       const outbox = [];
       const settledJobs = [];
       const invalidatedJobs = [];
+      const exclusive = new Map();
+      const claimWriter = Symbol("ownership-event");
 
       const transaction = {
         protectedFactStorage: this.#projectionJournal?.namespaces.includes("*non-core") === true && PROTECTED_CORE_PROJECTION_NAMESPACES.every(name => this.#projectionJournal.namespaces.includes(name)),
         getStreamVersion: (type,id) => streams.get(`${type}\0${id}`) ?? 0,
-        appendEvent: (request) => {
+        claimExclusiveResource: raw => {
+          const input = validateExclusiveResourceClaim(raw);
+          const key = exclusiveResourceKey(input.namespace, input.resourceKey);
+          const request = exclusiveResourceEvent(tenantId, input);
+          const prior = exclusive.get(key);
+          if (prior && (prior.input.ownerAggregateType !== input.ownerAggregateType
+              || prior.input.ownerAggregateId !== input.ownerAggregateId)) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_CONFLICT');
+          if (!prior) {
+            const version = transaction.getStreamVersion(request.aggregateType, request.aggregateId);
+            if (version !== 0 && version !== 1) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_HISTORY_INVALID');
+            exclusive.set(key, { input, version });
+            if (!version) transaction.appendEvent(request, claimWriter);
+          }
+          return { claimed: true };
+        },
+        appendEvent: (request, writer) => {
+          if ((request.type === EXCLUSIVE_RESOURCE_EVENT || request.aggregateType === EXCLUSIVE_RESOURCE_AGGREGATE)
+              && writer !== claimWriter) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_INVALID');
           if (request.tenantId !== tenantId) throw new Error("事务不能跨租户写入");
           const streamKey = `${request.aggregateType}\0${request.aggregateId}`;
           const actual = streams.get(streamKey) ?? 0;
@@ -474,6 +501,21 @@ export class PostgresKernelStore {
       await journal?.prepare();
       guarded = guardedTransaction(journal?.transaction ?? transaction);
       const result = await work(guarded.transaction);
+      // Compare only this tenant's authenticated history. Global unique indexes serialize
+      // competing first claims without exposing any other tenant's data to the callback.
+      if (exclusive.size) {
+        const history = await client.query("select * from mn_v2.events where tenant_id = $1 order by position", [tenantId]);
+        const current = replayExclusiveResourceClaims(history.rows.map(rowToEvent), this.#hmacKey, [{
+          tenantId, position: safeInteger(head?.next_position ?? 1, "Event position") - 1,
+          ...(head?.previous_digest ? { digest: String(head.previous_digest) } : {}),
+        }]);
+        for (const [key, { input, version }] of exclusive) {
+          const prior = current.get(key);
+          if (Boolean(prior) !== Boolean(version)) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_HISTORY_INVALID');
+          if (prior && (prior.tenantId !== tenantId || prior.ownerAggregateType !== input.ownerAggregateType
+              || prior.ownerAggregateId !== input.ownerAggregateId)) throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_CONFLICT');
+        }
+      }
       await journal?.flush(this.#now);
 
       for (const invalidation of invalidatedJobs) {
@@ -621,6 +663,8 @@ export class PostgresKernelStore {
       return result;
     } catch (error) {
       await client.query("rollback");
+      if (error.code === '23505' && ['resource_ownership_global', 'resource_ownership_stream'].includes(error.constraint))
+        throw new ExclusiveResourceError('EXCLUSIVE_RESOURCE_CONFLICT');
       throw error;
     } finally {
       guarded?.close();

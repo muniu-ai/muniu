@@ -446,3 +446,39 @@ test('enterprise namespace applies to initialization, pool reads and transaction
   assert.ok(statements.some(({ sql }) => sql.includes('from mn_enterprise_v1.runtime_locks')));
   assert.ok(statements.every(({ sql }) => !/\bmn_v2\b/u.test(sql)));
 });
+
+test("PostgreSQL 独占资源同步登记事件，拒绝跨所有者冲突和普通事件伪造", async () => {
+  const client = new FixtureClient();
+  const store = new PostgresKernelStore({ hmacKey: Buffer.alloc(32, 55),
+    pool: { query: client.query.bind(client), connect: async () => client } });
+  const input = { namespace: 'wecom.bot', resourceKey: 'a'.repeat(64), ownerAggregateId: 'one',
+    ownerAggregateType: 'wecom.connection', actorId: 'admin', occurredAt: new Date().toISOString() };
+  await store.initialize();
+  await store.transact('tenant', tx => {
+    assert.deepEqual(tx.claimExclusiveResource(input), { claimed: true });
+    assert.deepEqual(tx.claimExclusiveResource(input), { claimed: true });
+  });
+  assert.equal(client.queries.filter(q => q.sql.startsWith('insert into mn_v2.events')).length, 1);
+  assert.ok(client.queries.some(q => q.sql.includes('unique index if not exists resource_ownership_global')));
+  await assert.rejects(store.transact('tenant', tx => {
+    tx.claimExclusiveResource(input);
+    tx.claimExclusiveResource({ ...input, ownerAggregateId: 'other' });
+  }), { code: 'EXCLUSIVE_RESOURCE_CONFLICT' });
+  await assert.rejects(store.transact('tenant', tx => tx.appendEvent({
+    tenantId: 'tenant', type: 'resource.ownership_claimed', aggregateType: 'other' })), { code: 'EXCLUSIVE_RESOURCE_INVALID' });
+});
+test("全局归属索引冲突不泄露另一个租户并回滚整个事务", async () => {
+  const client = new FixtureClient(), query = client.query.bind(client);
+  client.query = async (sql, args) => {
+    if (sql.includes('insert into mn_v2.events')) throw Object.assign(new Error('OTHER_TENANT_PRIVATE'),
+      { code: '23505', constraint: 'resource_ownership_global' });
+    return query(sql, args);
+  };
+  const store = new PostgresKernelStore({ hmacKey: Buffer.alloc(32, 55),
+    pool: { query: client.query.bind(client), connect: async () => client } });
+  await assert.rejects(store.transact('tenant', tx => tx.claimExclusiveResource({ namespace: 'wecom.bot',
+    resourceKey: 'a'.repeat(64), ownerAggregateId: 'one', ownerAggregateType: 'wecom.connection',
+    actorId: 'admin', occurredAt: new Date().toISOString() })), error =>
+    error.code === 'EXCLUSIVE_RESOURCE_CONFLICT' && !String(error).includes('OTHER_TENANT_PRIVATE'));
+  assert.equal(client.queries.at(-1).sql, 'rollback');
+});

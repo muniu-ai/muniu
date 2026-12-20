@@ -11,6 +11,9 @@ import { DEFAULT_PROJECTION_JOURNAL_NAMESPACES, S3Cas } from '@mn/storage';
 import { createEnterpriseEventRepository } from '../apps/host/dist/enterprise-event-repository.js';
 import { canonicalManifestPayload, verifyReleaseSignature } from './industry-delivery-release-gate.mjs';
 import { createPostgresPool } from './lib/postgres-pool.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { exerciseWecom } from './lib/wecom-drill.mjs';
+import { PostgresWorkerStore } from './lib/postgres-worker-store.mjs';
 import { PostgresKernelStore } from './lib/postgres-kernel-store.mjs';
 import { verifyRestoredBusiness } from './lib/recovery-write.mjs';
 import { matchRecoveryReceipt } from './lib/recovery-receipt.mjs';
@@ -92,6 +95,24 @@ async function exercise(lab, audit) {
     step('SEED');
     const service = services(source, casSource, kmsSource, hmacKey);
     const resource = await seed(service);
+    step('CONNECTORS');
+    const connectorPools = [];
+    const channel = await exerciseWecom({
+      create() {
+        const pool = connect(pgSource.url);
+        connectorPools.push(pool);
+        const cas = new S3Cas({ ...casSource, namespace: 'enterprise-v1', prefix });
+        const keyProvider = kmsSource.provider;
+        const projectionJournal = { cas, keyProvider, namespaces: DEFAULT_PROJECTION_JOURNAL_NAMESPACES };
+        const options = { pool, hmacKey, namespace: 'mn_enterprise_v1', projectionJournal };
+        return { store: new PostgresKernelStore(options), jobs: new PostgresWorkerStore(options), cas, keyProvider };
+      },
+      now: () => new Date().toISOString(),
+      advance: () => delay(31000),
+    });
+    for (const pool of connectorPools) await close(pool);
+    assert.deepEqual(channel, { connections: 2, heartbeats: 2, accepted: 1, syntheticChannel: true });
+    mark('CONNECTOR_FAILOVER');
     const snapshot = await service.repository.readSnapshot(actor.tenantId);
     const facts = { task: { generation: 2 }, approval: { decision: 'approved', version: 4 },
       budget: { reservedMinor: 1200 }, source: { cursor: 9 }, inbox: { status: 'pending' } };
@@ -173,6 +194,11 @@ async function exercise(lab, audit) {
     assert.equal((await refs(admin)).length, 0);
     await target.store.rebuildJournalProjections(journalTenant);
     assert.deepEqual(await refs(admin), initial);
+    const recoveredMessages = await target.store.transact('connector-a', tx => tx.listProjections('wecom.message'));
+    assert.equal(recoveredMessages.length, 1);
+    assert.ok(recoveredMessages[0].status === 'needs_scope' && recoveredMessages[0].message === 'SYNTHETIC_PRIVATE_INBOUND');
+    assert.equal((await target.store.transact('connector-b', tx => tx.listProjections('wecom.message'))).length, 0);
+    mark('CONNECTOR_RESTORED');
     for (const [id, value] of Object.entries(facts)) assert.deepEqual(await read(target.store, id), { id, streamVersion: 1, ...value });
     await assertOffline();
     step('RECONCILE');
@@ -213,7 +239,7 @@ async function exercise(lab, audit) {
     assert.deepEqual(existing, { id: 'receipt', streamVersion: 1, ...recovery });
     assert.equal(hash(await readFile(join(audit, 'archive'))), existing.receiptSha256);
     const measured = recoveryWindow({ points, stopped, reconciled, businessVerified: Date.now() });
-    return { ...measured, objectCount: versions.length, restoredFacts: initial.length };
+    return { ...measured, channel, objectCount: versions.length, restoredFacts: initial.length };
   } finally { for (const pool of pools) await pool.end(); }
 }
 
@@ -226,6 +252,8 @@ try {
   const where = error.stack?.match(/enterprise-recovery-live\.mjs:(\d+):/u)?.[1] ?? '0';
   const reason = ['E71_VAULT_REQUEST', 'E71_DEPENDENCY_NOT_READY', 'E71_RECOVERY_OVER_TARGET'].includes(error.message)
     ? error.message : ['ERR_ASSERTION', 'WORKSPACE_LIMIT_EXCEEDED', 'OBJECT_ACCESS_DENIED', 'PROTECTED_CONTENT_UNAVAILABLE', '42501', 'ECONNREFUSED', '42P01', '23505'].includes(error.code) ? error.code : 'CHECK_FAILED';
+  const connectorLine = error.stack?.match(/wecom-drill\.mjs:(\d+):/u)?.[1];
+  if (connectorLine) process.stderr.write('E71_FAILURE CONNECTORS ' + connectorLine + ' ' + reason + '\n');
   const sourceLine = error.stack?.match(/recovery-write\.mjs:(\d+):/u)?.[1];
   if (sourceLine) process.stderr.write('E71_FAILURE BUSINESS ' + sourceLine + ' ' + reason + '\n');
   process.stderr.write('E71_FAILURE ' + stage + ' ' + where + ' ' + reason + '\n');

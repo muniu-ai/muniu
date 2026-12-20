@@ -6,6 +6,11 @@ export interface EnterpriseApiInputs {
   readonly getEnterpriseBusinessCapabilities: { readonly path: { readonly workspaceId: string; readonly objectType: string; readonly objectId: string; }; };
   readonly checkEnterpriseBusinessCommand: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseBusinessCommand; readonly headers: { readonly "X-CSRF-Token": string; }; };
   readonly queryEnterpriseCustomerCreationDepartments: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseCustomerCreationQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly configureWecomConnection: { readonly path: { readonly workspaceId: string; }; readonly body: Types.WecomConnectionWrite; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
+  readonly getWecomConnectionState: { readonly path: { readonly workspaceId: string; readonly connectionId: string; }; };
+  readonly getWecomConnection: { readonly path: { readonly workspaceId: string; readonly connectionId: string; }; };
+  readonly bindWecomMember: { readonly path: { readonly workspaceId: string; readonly connectionId: string; }; readonly body: Types.WecomMemberMappingWrite; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
+  readonly revokeWecomMember: { readonly path: { readonly workspaceId: string; readonly connectionId: string; readonly userId: string; }; readonly body: Types.WecomMemberMappingRevoke; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly readEnterpriseProviderReceiptEvidence: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseProviderContentQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
   readonly initializeEnterpriseProvider: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseProviderInitialization; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly readEnterpriseProviderSnapshot: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseProviderObjectReference; readonly headers: { readonly "X-CSRF-Token": string; }; };
@@ -105,6 +110,11 @@ export interface EnterpriseApiOutputs {
   readonly getEnterpriseBusinessCapabilities: Types.EnterpriseBusinessCapabilities;
   readonly checkEnterpriseBusinessCommand: Types.EnterpriseBusinessCommandCheck;
   readonly queryEnterpriseCustomerCreationDepartments: Types.EnterpriseCustomerCreationDepartments;
+  readonly configureWecomConnection: Types.WecomConnectionView;
+  readonly getWecomConnectionState: Types.WecomConnectionState;
+  readonly getWecomConnection: Types.WecomConnectionView;
+  readonly bindWecomMember: Types.WecomMemberMappingView;
+  readonly revokeWecomMember: Types.WecomMemberMappingView;
   readonly readEnterpriseProviderReceiptEvidence: Types.EnterpriseProviderReceiptEvidence;
   readonly initializeEnterpriseProvider: Types.ProviderBinding;
   readonly readEnterpriseProviderSnapshot: Types.EnterpriseProviderSnapshot;

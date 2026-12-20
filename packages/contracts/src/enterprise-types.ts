@@ -178,6 +178,12 @@ export type EnterpriseProviderDelegationHeader = { readonly "alg": "EdDSA"; read
 export type EnterpriseProviderVerificationHeader = { readonly "alg": "EdDSA"; readonly "typ": "muniu-provider-verification+jwt"; readonly "kid": string; };
 export type EnterpriseProviderDelegation = { readonly "version": 1; readonly "iss": string; readonly "aud": string; readonly "sub": string; readonly "iat": number; readonly "exp": number; readonly "jti": string; readonly "tenantId": string; readonly "workspaceId": string; readonly "connectionId": string; readonly "bindingVersion": number; readonly "identity": { readonly "issuer": string; readonly "subject": string; readonly "sessionEpoch": number; }; readonly "grantId": string; readonly "authorizationRevision": string; readonly "operation": "readSnapshot" | "listChanges" | "prepareAction" | "executeAction" | "getReceipt" | "readContent" | "readPackage" | "readReceiptEvidence" | "checkExpenseProject" | "readProjectExpenses" | "readOrderBalance" | "checkOrderCancellation" | "checkOrderAddition"; readonly "requestDigest": string; };
 export type EnterpriseProviderVerification = { readonly "version": 1; readonly "iss": string; readonly "aud": string; readonly "sub": string; readonly "iat": number; readonly "exp": number; readonly "jti": string; readonly "connectionId": string; readonly "delegationId": string; readonly "requestDigest": string; };
+export type WecomConnectionState = { readonly "status": "unknown" | "connected" | "disconnected"; readonly "unknownGapCount": number; readonly "observedAt": (string) | (null); };
+export type WecomConnectionWrite = { readonly "id": string; readonly "expectedStreamVersion": number; readonly "corpId": string; readonly "botId": string; readonly "credentialRef": string; readonly "enabled": boolean; };
+export type WecomConnectionView = { readonly "id": string; readonly "tenantId": string; readonly "workspaceId": string; readonly "streamVersion": number; readonly "corpId": string; readonly "botId": string; readonly "credentialVersion": number; readonly "enabled": boolean; };
+export type WecomMemberMappingWrite = { readonly "expectedStreamVersion": number; readonly "userId": string; readonly "principalId": string; };
+export type WecomMemberMappingRevoke = { readonly "expectedStreamVersion": number; };
+export type WecomMemberMappingView = { readonly "id": string; readonly "tenantId": string; readonly "workspaceId": string; readonly "streamVersion": number; readonly "connectionId": string; readonly "corpId": string; readonly "botId": string; readonly "userId": string; readonly "principalId": string; readonly "issuer": string; readonly "subject": string; readonly "sessionEpoch": number; readonly "status": "active" | "revoked"; };
 export type EnterpriseGoalStatus = "draft" | "awaiting_authorization" | "running" | "waiting_person" | "waiting_external" | "awaiting_acceptance" | "needs_reconciliation" | "completed" | "failed" | "cancelled";
 export type BusinessObjectRef = { readonly "tenantId": string; readonly "workspaceId": string; readonly "objectType": "operating_objective" | "metric_definition" | "business_review" | "customer" | "contact" | "opportunity" | "followup_task" | "service_version" | "quote_version" | "contract" | "order" | "project" | "milestone" | "delivery_version" | "customer_acceptance" | "change_request" | "payment_schedule" | "receipt" | "refund" | "expense" | "adjustment" | "goal" | "artifact_version" | "evidence_ref" | "decision_record" | "memory_entry"; readonly "objectId": string; readonly "streamVersion": number; readonly "digest": string; };
 export type ExternalObjectRef = { readonly "tenantId": string; readonly "workspaceId": string; readonly "provider": string; readonly "objectType": "operating_objective" | "metric_definition" | "business_review" | "customer" | "contact" | "opportunity" | "followup_task" | "service_version" | "quote_version" | "contract" | "order" | "project" | "milestone" | "delivery_version" | "customer_acceptance" | "change_request" | "payment_schedule" | "receipt" | "refund" | "expense" | "adjustment" | "goal" | "artifact_version" | "evidence_ref" | "decision_record" | "memory_entry"; readonly "objectId": string; readonly "sourceVersion": string; readonly "digest": string; readonly "observedAt": string; readonly "permissionRef": string; };
@@ -378,6 +384,12 @@ export interface EnterpriseContractTypes {
   readonly EnterpriseProviderVerificationHeader: EnterpriseProviderVerificationHeader;
   readonly EnterpriseProviderDelegation: EnterpriseProviderDelegation;
   readonly EnterpriseProviderVerification: EnterpriseProviderVerification;
+  readonly WecomConnectionState: WecomConnectionState;
+  readonly WecomConnectionWrite: WecomConnectionWrite;
+  readonly WecomConnectionView: WecomConnectionView;
+  readonly WecomMemberMappingWrite: WecomMemberMappingWrite;
+  readonly WecomMemberMappingRevoke: WecomMemberMappingRevoke;
+  readonly WecomMemberMappingView: WecomMemberMappingView;
   readonly EnterpriseGoalStatus: EnterpriseGoalStatus;
   readonly BusinessObjectRef: BusinessObjectRef;
   readonly ExternalObjectRef: ExternalObjectRef;

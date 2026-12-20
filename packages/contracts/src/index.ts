@@ -45,3 +45,4 @@ export * from './enterprise-actions.js';
 export * from './transaction-guards.js';
 
 export { ProviderAssertionError, signProviderAssertion, verifyProviderAssertion } from "./enterprise-provider-token.js";
+export * from './exclusive-resources.js';
