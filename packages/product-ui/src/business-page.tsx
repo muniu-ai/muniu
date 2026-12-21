@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { SalesPage } from './sales-page.js';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import type { BusinessObjectRef, EnterpriseContractTypes } from '@mn/contracts';
@@ -22,19 +23,20 @@ export function BusinessPage({ api, workspace, group, selectedType, onTypeChange
   const [localType, setLocalType] = useState<string>(categories[0]!), [filter, setFilter] = useState('');
   const objectType = selectedType && categories.includes(selectedType) ? selectedType : localType;
   const [selected, setSelected] = useState<{ type: string; id: string }>(), [creating, setCreating] = useState(false), [notice, setNotice] = useState<unknown>();
-  const listing = useResource(workspace.id, 'business-list:' + objectType, signal => api.query('listBusinessObjects', { path: { workspaceId: workspace.id, objectType } }, signal));
+  const listing = useResource(workspace.id, 'business-list:' + objectType, signal => workspace.mode === 'sales' ? Promise.resolve([]) : api.query('listBusinessObjects', { path: { workspaceId: workspace.id, objectType } }, signal));
   const available = workspace.mode === 'builtin', rows = listing.data?.filter(item => objectTitle(item).toLocaleLowerCase().includes(filter.toLocaleLowerCase())) ?? [];
   const hasAmounts = rows.some(row => amountOf(row) !== undefined), hasStatus = rows.some(row => typeof row.values.status === 'string'), hasCreatedAt = rows.some(row => typeof row.values.createdAt === 'string');
   const create = createActionFor(objectType), label = OBJECT_LABELS[objectType] ?? '业务记录';
   const reload = () => { setNotice(undefined); listing.reload(); };
+  if (!available) return <SalesPage key={objectType} api={api} workspace={workspace} group={group} type={objectType} onTypeChange={onTypeChange ?? setLocalType} />;
   return <><PageHeading title={headings[group][0]} description={headings[group][1]} action={<button type="button" className="mn-button-secondary" onClick={reload}><RefreshCw size={15} aria-hidden="true" />重新载入</button>} />
     <div className="mn-tabs" role="tablist" aria-label="业务分类">{BUSINESS_GROUPS[group].map(type => <button key={type} className="mn-tab" type="button" role="tab" aria-selected={objectType === type} onClick={() => { setLocalType(type); onTypeChange?.(type); setSelected(undefined); setCreating(false); setFilter(''); setNotice(undefined); }}>{OBJECT_LABELS[type]}</button>)}</div>
     {notice !== undefined && <ErrorNotice error={notice} />}
-    {!available ? <section className="mn-panel"><EmptyState title="Sales 业务连接尚未接入" detail="当前经营主体选择了外部系统模式。连接可用后，业务记录由负责系统提供。" unavailable /></section> : <section className="mn-panel">
+    <section className="mn-panel">
       <div className="mn-toolbar"><label className="mn-search"><Search size={16} aria-hidden="true" /><span className="mn-sr-only">筛选{label}</span><input value={filter} onChange={event => setFilter(event.target.value)} placeholder={'查找' + label} /></label><div className="mn-toolbar-actions">{listing.data && <span className="mn-small mn-muted">当前可见 {listing.data.length} 条</span>}{create && <button type="button" className="mn-button" onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />{create.label}</button>}</div></div>
       {listing.status === 'loading' && <LoadingState />}{listing.status === 'error' && <div className="mn-panel-body"><ErrorNotice error={listing.error} onRetry={listing.reload} /></div>}
       {listing.status === 'ready' && (rows.length ? <div className="mn-table-wrap"><table className="mn-table"><thead><tr><th>{label}</th>{hasStatus && <th>当前状态</th>}{hasAmounts && <th>金额</th>}{hasCreatedAt && <th className="mn-table-created">创建时间</th>}<th className="mn-table-actions"><span className="mn-sr-only">操作</span></th></tr></thead><tbody>{rows.map(row => <tr key={row.reference.objectId}><td className="mn-table-main"><button type="button" onClick={() => setSelected({ type: objectType, id: row.reference.objectId })}>{objectTitle(row)}</button></td>{hasStatus && <td><Status value={row.values.status} /></td>}{hasAmounts && <td className="mn-number">{formatMoney(amountOf(row))}</td>}{hasCreatedAt && <td className="mn-muted mn-table-created">{formatDate(row.values.createdAt)}</td>}<td className="mn-table-actions"><button type="button" className="mn-link-button" onClick={() => setSelected({ type: objectType, id: row.reference.objectId })}>查看详情</button></td></tr>)}</tbody></table></div> : <EmptyState title={filter ? '没有匹配的记录' : '暂无可见' + label} detail={filter ? '请调整关键词后再查看。' : '当前列表只包含这个账号有权查看的记录。'} />)}
-    </section>}
+    </section>
     {selected && <BusinessDetail api={api} workspace={workspace} objectType={selected.type} objectId={selected.id} onClose={() => setSelected(undefined)} onSaved={listing.reload} onRestricted={error => { setNotice(error); setSelected(undefined); listing.reload(); }} />}
     {creating && create && <Dialog title={create.label} onClose={() => setCreating(false)} wide><BusinessCommandForm api={api} workspace={workspace} definition={create} onSaved={() => { setCreating(false); listing.reload(); }} onCancel={() => setCreating(false)} onRestricted={error => { setNotice(error); setCreating(false); listing.reload(); }} /></Dialog>}
   </>;

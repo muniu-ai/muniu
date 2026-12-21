@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseEnterpriseContract } from '@mn/contracts/enterprise-client';
 import { enterpriseEvaluationConfiguration } from '../apps/host/dist/enterprise-model-config.js';
 import { enterpriseProviderConfiguration } from '../apps/host/dist/enterprise-provider-config.js';
+import { wecomReceiptAudit } from './lib/wecom-receipt-audit.mjs';
 import { wecomEnvironment } from '../apps/host/dist/enterprise-wecom-transport.js';
 import { startEnterpriseLocalHost } from '../apps/host/dist/enterprise-local.js';
 export function enterprisePlatformOptions(configuration, env = process.env) {
@@ -27,6 +28,7 @@ export function enterprisePlatformOptions(configuration, env = process.env) {
   return { origin: configuration.origin, profile: configuration.profile, providers, providerConfiguration,
     ...(configuration.wecomBindings === undefined ? {} : {
       enableWecomIngress: true, wecomCredentials: wecomEnvironment(configuration.wecomBindings, env),
+      ...(configuration.wecomReceiptAudit === undefined ? {} : { wecomReceiptReader: wecomReceiptAudit(configuration.wecomReceiptAudit) }),
     }),
     operatingBackground: true, evaluationOptions: enterpriseEvaluationConfiguration(configuration.evaluationModels, env), organizations: configuration.organizations, platformQuotas: configuration.platformQuotas,
     ...(configuration.port === undefined ? {} : { port: configuration.port }),

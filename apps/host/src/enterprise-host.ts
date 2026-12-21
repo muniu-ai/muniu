@@ -21,6 +21,7 @@ import { dispatchEnterpriseFederation } from './enterprise-federation-api.js';
 import type { EnterpriseProviderRequestRegistry } from './enterprise-provider-request-registry.js';
 import type { EnterpriseProviderService } from './enterprise-provider-service.js';
 import { dispatchEnterpriseWecom } from './enterprise-wecom-api.js';
+import type { EnterpriseWecomNotices } from './enterprise-wecom-notices.js';
 import type { EnterpriseWecomIngress } from './enterprise-wecom-ingress.js';
 import type { EnterpriseWecomRegistry } from './enterprise-wecom-registry.js';
 import { randomUUID } from 'node:crypto';
@@ -48,6 +49,7 @@ export interface EnterpriseHostOptions {
   readonly federation?: EnterpriseProviderRequestRegistry;
   readonly wecom?: EnterpriseWecomRegistry;
   readonly wecomIngress?: EnterpriseWecomIngress;
+  readonly wecomNotices?: EnterpriseWecomNotices;
   readonly repository: EnterpriseRepository;
   readonly origin: string;
   readonly profile: 'development' | 'hosted';
@@ -260,7 +262,7 @@ export function createEnterpriseHost(options: EnterpriseHostOptions) {
       if(executionResult.handled)return reply(executionResult.value,200,traceId,op.response);
       const providerResult = await dispatchEnterpriseProviders({ operationId: op.id, params, input, actor: current.actor, key, businessProviders: options.businessProviders });
       if (providerResult.handled) return reply(providerResult.value, 200, traceId, op.response);
-      const wecomResult = await dispatchEnterpriseWecom({ operationId: op.id, params, input, actor: current.actor, key, wecom: options.wecom, ingress: options.wecomIngress });
+      const wecomResult = await dispatchEnterpriseWecom({ operationId: op.id, params, input, actor: current.actor, key, wecom: options.wecom, ingress: options.wecomIngress, notices: options.wecomNotices });
       if (wecomResult.handled) return reply(wecomResult.value, 200, traceId, op.response);
       const operatingResult = await dispatchEnterpriseOperating({ operationId: op.id, params, input, actor: current.actor, key, operating: options.operating, evaluation: options.evaluation });
       if (operatingResult.handled) return reply(operatingResult.value, 200, traceId, op.response);

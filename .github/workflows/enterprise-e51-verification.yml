@@ -66,6 +66,13 @@ jobs:
         run: |
           node --test --test-concurrency=1 scripts/test/keycloak-drill.test.mjs
           npm run verify:enterprise-keycloak
+      - name: Exercise WeCom approvals and independent receipts in the workbench
+        run: |
+          set -euo pipefail
+          npm run build:web
+          node node_modules/typescript/bin/tsc -p apps/host/tsconfig.notices.json
+          node --test --test-concurrency=1 apps/host/dist-test/test/enterprise-wecom-notices-http.test.js scripts/test/wecom-receipt-audit.test.mjs
+          node apps/web/scripts/verify-wecom-workbench.mjs
       - name: Check image identity, limits and isolation
         run: |
           npm run verify:helm

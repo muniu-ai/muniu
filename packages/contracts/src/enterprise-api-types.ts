@@ -6,6 +6,11 @@ export interface EnterpriseApiInputs {
   readonly getEnterpriseBusinessCapabilities: { readonly path: { readonly workspaceId: string; readonly objectType: string; readonly objectId: string; }; };
   readonly checkEnterpriseBusinessCommand: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseBusinessCommand; readonly headers: { readonly "X-CSRF-Token": string; }; };
   readonly queryEnterpriseCustomerCreationDepartments: { readonly path: { readonly workspaceId: string; }; readonly body: Types.EnterpriseCustomerCreationQuery; readonly headers: { readonly "X-CSRF-Token": string; }; };
+  readonly listWecomNotices: { readonly path: { readonly workspaceId: string; }; };
+  readonly getWecomNotice: { readonly path: { readonly workspaceId: string; readonly noticeId: string; }; };
+  readonly prepareWecomNotice: { readonly path: { readonly workspaceId: string; readonly noticeId: string; }; readonly body: Types.WecomNoticePreparation; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
+  readonly decideWecomNotice: { readonly path: { readonly workspaceId: string; readonly noticeId: string; }; readonly body: Types.WecomNoticeDecision; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
+  readonly reconcileWecomNotice: { readonly path: { readonly workspaceId: string; readonly noticeId: string; }; readonly body: Types.WecomNoticeReconciliation; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly configureWecomConnection: { readonly path: { readonly workspaceId: string; }; readonly body: Types.WecomConnectionWrite; readonly headers: { readonly "Idempotency-Key": string; readonly "X-CSRF-Token": string; }; };
   readonly getWecomConnectionState: { readonly path: { readonly workspaceId: string; readonly connectionId: string; }; };
   readonly getWecomConnection: { readonly path: { readonly workspaceId: string; readonly connectionId: string; }; };
@@ -110,6 +115,11 @@ export interface EnterpriseApiOutputs {
   readonly getEnterpriseBusinessCapabilities: Types.EnterpriseBusinessCapabilities;
   readonly checkEnterpriseBusinessCommand: Types.EnterpriseBusinessCommandCheck;
   readonly queryEnterpriseCustomerCreationDepartments: Types.EnterpriseCustomerCreationDepartments;
+  readonly listWecomNotices: Types.WecomNoticeList;
+  readonly getWecomNotice: Types.WecomNoticeView;
+  readonly prepareWecomNotice: Types.WecomNoticeResult;
+  readonly decideWecomNotice: Types.WecomNoticeResult;
+  readonly reconcileWecomNotice: Types.WecomNoticeResult;
   readonly configureWecomConnection: Types.WecomConnectionView;
   readonly getWecomConnectionState: Types.WecomConnectionState;
   readonly getWecomConnection: Types.WecomConnectionView;

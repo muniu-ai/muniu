@@ -10,7 +10,7 @@ import { FileCas, InMemoryKeyProvider, SqliteStorage, DEFAULT_PROJECTION_JOURNAL
 import type { BusinessCommand } from '@mn/plugin-business';
 import { createEnterpriseEventRepository } from '../../src/enterprise-event-repository.js';
 import { EnterpriseBusinessService } from '../../src/enterprise-business.js';
-export async function fixture(t: Pick<test.TestContext, 'after'>, runtime = false, memoryObjects = false, issuer = 'https://issuer.test/') {
+export async function fixture(t: Pick<test.TestContext, 'after'>, runtime = false, memoryObjects = false, issuer = 'https://issuer.test/', mode: 'builtin' | 'sales' = 'builtin') {
   const root = await mkdtemp(join(tmpdir(), 'mn-enterprise-business-'));
   let clock = '2026-11-02T01:00:00.000Z'; const now = () => clock;
   const objects=new Map<string,{bytes:Buffer;created:Date}>();
@@ -23,7 +23,7 @@ export async function fixture(t: Pick<test.TestContext, 'after'>, runtime = fals
   await identity.provision({ tenantId: 'tenant', name: '合成企业', issuer, maxMembers: 20,
     administrator: { id: 'admin', subject: 'admin', displayName: '管理员' } });
   const admin = { tenantId: 'tenant', principalId: 'admin', sessionEpoch: 1 };
-  const workspace = await identity.createWorkspace(admin, 'workspace', { name: '业务主体', mode: 'builtin' });
+  const workspace = await identity.createWorkspace(admin, 'workspace', { name: '业务主体', mode });
   for (const id of ['sales', 'manager', 'viewer', 'project', 'reviewer', 'finance-a', 'finance-b']) {
     const invitation = await identity.invite(admin, 'invite-'+id, { id, subject: id, displayName: id, organizationAdmin: false });
     await identity.acceptInvitation({ ...admin, principalId: id }, 'accept-'+id, id, 1, invitation.token);

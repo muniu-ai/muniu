@@ -44,7 +44,7 @@ async function hmacKey(account: string, existing: boolean): Promise<Buffer> {
   if (key.length !== 32) throw new Error('ENTERPRISE_KEY_INVALID');
   return key;
 }
-export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions, 'repository' | 'executionRuntime' | 'businessProviders' | 'operating' | 'evaluation' | 'goals' | 'wecom' | 'wecomIngress'> {
+export interface StartEnterpriseLocalOptions extends Omit<EnterpriseHostOptions, 'repository' | 'executionRuntime' | 'businessProviders' | 'operating' | 'evaluation' | 'goals' | 'wecom' | 'wecomIngress' | 'wecomNotices'> {
   readonly enableWecomIngress?: boolean;
   readonly wecomCredentials?: WecomCredentialLookup;
   readonly wecomReceiptReader?: WecomReceiptReader;
@@ -135,7 +135,9 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     const workflows = new EnterpriseWorkflowService({ operating });
     const knowledge = new EnterpriseKnowledgeService({ operating, protection: { cas, keyProvider: keys.keyProvider } });
     const artifacts = new EnterpriseArtifactService({ goals, knowledge }), experiences = new EnterpriseExperienceService({ artifacts, knowledge });
-    host = createEnterpriseHost({ ...options, repository, wecom, wecomIngress, federation, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
+    const wecomNotices = wecomIngress && options.wecomCredentials && options.origin.startsWith('https://')
+      ? new EnterpriseWecomNotices({ operating, ingress: wecomIngress, goals, origin: options.origin, readVerifiedReceipt: options.wecomReceiptReader }) : undefined;
+    host = createEnterpriseHost({ ...options, repository, wecom, wecomIngress, wecomNotices, federation, executionRuntime, businessProviders, operating, evaluation, goals, workflows, knowledge, artifacts, experiences });
     for (const organization of options.organizations) {
       if (options.providers[organization.tenantId]?.issuer !== organization.issuer) throw new Error('OIDC_PROVISIONING_ISSUER_MISMATCH');
       await host.identity.provision(organization);
@@ -145,9 +147,6 @@ export async function startEnterpriseLocalHost(options: StartEnterpriseLocalOpti
     const activeHost = host, activeStore = store;
     let closed = false, cycle: Promise<void> | undefined;
     const stop = new AbortController();
-    // There is no automatic notification approval or externally callable raw send endpoint.
-    const wecomNotices = wecomIngress && options.wecomCredentials && options.origin.startsWith('https://')
-      ? new EnterpriseWecomNotices({ operating, ingress: wecomIngress, goals, origin: options.origin, readVerifiedReceipt: options.wecomReceiptReader }) : undefined;
     const connector = wecom && wecomIngress && options.wecomCredentials
       ? new EnterpriseWecomConnector({ registry: wecom, ingress: wecomIngress, jobs: activeStore,
         notices: wecomNotices, lookup: options.wecomCredentials, now: () => operating.now() }) : undefined;

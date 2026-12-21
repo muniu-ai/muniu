@@ -178,6 +178,12 @@ export type EnterpriseProviderDelegationHeader = { readonly "alg": "EdDSA"; read
 export type EnterpriseProviderVerificationHeader = { readonly "alg": "EdDSA"; readonly "typ": "muniu-provider-verification+jwt"; readonly "kid": string; };
 export type EnterpriseProviderDelegation = { readonly "version": 1; readonly "iss": string; readonly "aud": string; readonly "sub": string; readonly "iat": number; readonly "exp": number; readonly "jti": string; readonly "tenantId": string; readonly "workspaceId": string; readonly "connectionId": string; readonly "bindingVersion": number; readonly "identity": { readonly "issuer": string; readonly "subject": string; readonly "sessionEpoch": number; }; readonly "grantId": string; readonly "authorizationRevision": string; readonly "operation": "readSnapshot" | "listChanges" | "prepareAction" | "executeAction" | "getReceipt" | "readContent" | "readPackage" | "readReceiptEvidence" | "checkExpenseProject" | "readProjectExpenses" | "readOrderBalance" | "checkOrderCancellation" | "checkOrderAddition"; readonly "requestDigest": string; };
 export type EnterpriseProviderVerification = { readonly "version": 1; readonly "iss": string; readonly "aud": string; readonly "sub": string; readonly "iat": number; readonly "exp": number; readonly "jti": string; readonly "connectionId": string; readonly "delegationId": string; readonly "requestDigest": string; };
+export type WecomNoticeView = { readonly "id": string; readonly "workspaceId": string; readonly "streamVersion": number; readonly "status": "candidate" | "awaiting_approval" | "queued" | "committed" | "needs_reconciliation" | "accepted_by_channel" | "declined" | "not_sent" | "blocked"; readonly "digest": string; readonly "goalVersion": number; readonly "goalTitle": (string) | (null); readonly "destination": ("group" | "single") | (null); readonly "destinationHint": (string) | (null); readonly "content": (string) | (null); readonly "operationKey": (string) | (null); readonly "receiptDigest": (string) | (null); readonly "expiresAt": string; readonly "canDecide": boolean; readonly "canReconcile": boolean; readonly "receivedAt": (string) | (null); readonly "reviewer": boolean; readonly "auditAvailable": boolean; readonly "expired": boolean; };
+export type WecomNoticeList = { readonly "items": readonly (WecomNoticeView)[]; readonly "hasMore": boolean; };
+export type WecomNoticePreparation = { readonly "expectedStreamVersion": 0; readonly "expectedGoalVersion": number; readonly "digest": string; };
+export type WecomNoticeDecision = { readonly "expectedStreamVersion": number; readonly "digest": string; readonly "decision": "approve_once" | "deny"; };
+export type WecomNoticeReconciliation = { readonly "expectedStreamVersion": number; readonly "digest": string; };
+export type WecomNoticeResult = { readonly "id": string; readonly "workspaceId": string; readonly "streamVersion": number; readonly "status": "candidate" | "awaiting_approval" | "queued" | "committed" | "needs_reconciliation" | "accepted_by_channel" | "declined" | "not_sent" | "blocked"; readonly "digest": string; };
 export type WecomConnectionState = { readonly "status": "unknown" | "connected" | "disconnected"; readonly "unknownGapCount": number; readonly "observedAt": (string) | (null); };
 export type WecomConnectionWrite = { readonly "id": string; readonly "expectedStreamVersion": number; readonly "corpId": string; readonly "botId": string; readonly "credentialRef": string; readonly "enabled": boolean; };
 export type WecomConnectionView = { readonly "id": string; readonly "tenantId": string; readonly "workspaceId": string; readonly "streamVersion": number; readonly "corpId": string; readonly "botId": string; readonly "credentialVersion": number; readonly "enabled": boolean; };
@@ -384,6 +390,12 @@ export interface EnterpriseContractTypes {
   readonly EnterpriseProviderVerificationHeader: EnterpriseProviderVerificationHeader;
   readonly EnterpriseProviderDelegation: EnterpriseProviderDelegation;
   readonly EnterpriseProviderVerification: EnterpriseProviderVerification;
+  readonly WecomNoticeView: WecomNoticeView;
+  readonly WecomNoticeList: WecomNoticeList;
+  readonly WecomNoticePreparation: WecomNoticePreparation;
+  readonly WecomNoticeDecision: WecomNoticeDecision;
+  readonly WecomNoticeReconciliation: WecomNoticeReconciliation;
+  readonly WecomNoticeResult: WecomNoticeResult;
   readonly WecomConnectionState: WecomConnectionState;
   readonly WecomConnectionWrite: WecomConnectionWrite;
   readonly WecomConnectionView: WecomConnectionView;

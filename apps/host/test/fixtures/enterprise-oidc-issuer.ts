@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createServer } from 'node:http';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-export async function createTestOidcIssuer(options: { browser?: { accounts: readonly { subject: string; label: string }[]; redirectUris: readonly string[] } } = {}) {
+export async function createTestOidcIssuer(options: { port?: number; browser?: { syntheticSubject?: string; accounts: readonly { subject: string; label: string }[]; redirectUris: readonly string[] } } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'fixture-rsa', use: 'sig', alg: 'RS256' };
   const codes = new Map<string, { subject: string; challenge: string; nonce: string; redirectUri: string; mode: string; expiresAt: number }>();
@@ -31,6 +31,13 @@ export async function createTestOidcIssuer(options: { browser?: { accounts: read
         if (url.origin !== new URL(origin).origin || required.some(name => url.searchParams.getAll(name).length !== 1 || !url.searchParams.get(name) || url.searchParams.get(name)!.length > 1000)
           || url.searchParams.get('client_id') !== 'muniu-fixture' || url.searchParams.get('response_type') !== 'code' || url.searchParams.get('code_challenge_method') !== 'S256'
           || !/^[A-Za-z0-9_-]{43}$/u.test(url.searchParams.get('code_challenge')!) || !options.browser.redirectUris.includes(url.searchParams.get('redirect_uri')!) || selections.size >= 100) throw new Error('AUTHORIZATION_INVALID');
+        if (options.browser.syntheticSubject) {
+          const selected = options.browser.syntheticSubject;
+          if (!options.browser.accounts.some(account => account.subject === selected)) throw new Error('SELECTION_INVALID');
+          response.writeHead(303, { location: callback(url.href, selected) });
+          response.end();
+          return;
+        }
         const id = randomBytes(32).toString('base64url'), browserSecret = randomBytes(32).toString('base64url');
         selections.set(id, { authorizationUrl: url.href, browserSecret, expiresAt: Date.now() + 600000 });
         response.setHeader('set-cookie', `mn-test-oidc-login=${browserSecret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`);
@@ -73,7 +80,7 @@ export async function createTestOidcIssuer(options: { browser?: { accounts: read
     response.end(JSON.stringify({ access_token: randomBytes(32).toString('base64url'), token_type: 'Bearer', expires_in: 300, id_token: jwt }));
     } catch { response.statusCode = 400; response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ error: 'invalid_request' })); }
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('test issuer address');
   origin = `http://127.0.0.1:${address.port}/`;
   let closing: Promise<void> | undefined;
