@@ -60,17 +60,31 @@ job = subprocess.Popen(command, stdout=subprocess.PIPE,
 seen = set()
 diagnostics = set()
 rounds = 0
+cells = {}
+recovery_ids = set()
 for line in job.stdout:
+    cell = re.fullmatch(r'E71_CELL (S18|S19) (builtin|sales) ([123]) ([a-f0-9]{64})', line.strip())
+    if recovery and cell:
+        case, mode, index, digest = cell.groups()
+        if (case, mode, index) in cells:
+            cells[case, mode, index] = None
+        else:
+            cells[case, mode, index] = digest
+        print(line.strip(), flush=True)
     if recovery and re.fullmatch(r'E71_(?:SOURCE_PG|SOURCE_CAS|SOURCE_KMS|SEED|CONNECTORS|CONNECTOR_FAILOVER|CONNECTOR_RESTORED|CHECKPOINT|WINDOW|RESTORE_PG|RESTORE_STORES|CAS_BLOCKED|KMS_BLOCKED|REBUILD|RECONCILE|VERIFY_WRITES|FAILURE [A-Z_]+ [0-9]+ [A-Z0-9_]+)', line.strip()):
         print(line.strip(), flush=True)
     if recovery and line.startswith('{"jointRecovery":'):
         proof = json.loads(line)
         if (proof.get('jointRecovery') == 'builtin' and proof.get('cleaned') is True
+                and re.fullmatch('[a-f0-9]{64}', proof.get('recoveryId', '')) and proof['recoveryId'] not in recovery_ids
                 and all(type(proof.get(k)) is int for k in ('rpoMs', 'rtoMs', 'objectCount', 'restoredFacts'))
                 and 0 <= proof['rpoMs'] <= 900000 and 0 < proof['rtoMs'] <= 14400000
                 and proof.get('channel') == {'connections': 2, 'heartbeats': 2, 'accepted': 1, 'quarantined': 1, 'syntheticChannel': True}
                 and proof['objectCount'] > 0 and proof['restoredFacts'] == 5):
             rounds += 1
+            recovery_ids.add(proof['recoveryId'])
+            for case in ('S20', 'S21'):
+                print('E71_CELL', case, 'builtin', rounds, proof['recoveryId'], flush=True)
             print('Builtin restore', rounds, 'RPO(ms)', proof['rpoMs'], 'RTO(ms)', proof['rtoMs'],
                   'objects', proof['objectCount'], 'facts', proof['restoredFacts'], flush=True)
     for reason in ('执行发起人的当前授权已撤销', '批准人的当前审核授权已撤销', '批准不属于当前工具调用',
@@ -97,6 +111,11 @@ for line in job.stdout:
         diagnostics.update(re.findall(r'(?:scripts/[\w/-]{1,65}\.mjs:\d+|error TS\d+|exit code: \d+|[A-Z_]{2,24}Error|HTTP [45]\d\d)', line, re.ASCII))
 status = job.wait()
 missing = (set(checks) | {'cleanup'}) - seen
+if recovery:
+    if len(cells) != 12 or None in cells.values() or len(set(cells.values())) != 6 or any(
+            cells.get(('S18', mode, index)) != cells.get(('S19', mode, index))
+            for mode in ('builtin','sales') for index in '123'):
+        missing.add('three-dual-workspace-restarts-and-rebuilds')
 if recovery and rounds != 3:
     missing.add('three-builtin-restores')
 if status or missing:

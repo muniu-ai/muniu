@@ -225,7 +225,11 @@ async function exercise(lab, audit) {
     await target.permissions.revoke(actor, 'recovery-revocation', 'role', confirmed.revokedRole, 1);
     assert.equal(await roleVersion(), confirmed.revokedVersion);
     await assert.rejects(fresh(admin).permissions.assertAccess(actor, resource, 'read'), { code: 'OBJECT_ACCESS_DENIED' });
+    await record(target.store, 'commitment', { ...externalScope, operationKey: confirmed.operationKey, sourceId: confirmed.sourceId });
     await record(target.store, 'receipt', recovery);
+    const recoveredCommitment = await read(fresh(admin).store, 'commitment');
+    assert.equal(recoveredCommitment.operationKey, operationKey);
+    assert.equal(recoveredCommitment.sourceId, commitment.sourceId);
     assert.equal((await read(fresh(admin).store, 'receipt')).operationKey, operationKey);
     await assertOffline();
     const reconciled = Date.now();
@@ -243,7 +247,8 @@ async function exercise(lab, audit) {
     assert.deepEqual(existing, { id: 'receipt', streamVersion: 1, ...recovery });
     assert.equal(hash(await readFile(join(audit, 'archive'))), existing.receiptSha256);
     const measured = recoveryWindow({ points, stopped, reconciled, businessVerified: Date.now() });
-    return { ...measured, channel, objectCount: versions.length, restoredFacts: initial.length };
+    const recoveryId = hash(Buffer.from(confirmed.operationKey));
+    return { ...measured, recoveryId, channel, objectCount: versions.length, restoredFacts: initial.length };
   } finally { for (const pool of pools) await pool.end(); }
 }
 

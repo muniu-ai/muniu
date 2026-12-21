@@ -157,7 +157,9 @@ node scripts/kind-enterprise-failover.mjs || { diagnose; exit 1; }
 node scripts/kind-coding-proof.mjs || { diagnose; exit 1; }
 if [[ "${MN_KIND_RECOVERY:-0}" == "1" ]]; then
   [[ "${MN_KIND_ISOLATED:-0}" == "1" && "${GITHUB_ACTIONS:-}" == "true" ]] || exit 2
-  node scripts/kind-restart.mjs
+  for round in 1 2 3; do
+    node scripts/kind-restart.mjs "$round"
+  done
   kind delete cluster --name "${cluster_name}"
   cluster_created=false
   [[ -z "$(docker ps -q)" ]] || exit 1

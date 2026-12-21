@@ -76,7 +76,7 @@ jobs:
       - name: Check image identity, limits and isolation
         run: |
           npm run verify:helm
-          node --test --test-concurrency=1 scripts/test/postgres-kernel-store.test.mjs scripts/test/wecom-loopback.test.mjs
+          node --test --test-concurrency=1 scripts/test/postgres-kernel-store.test.mjs scripts/test/wecom-loopback.test.mjs scripts/test/enterprise-restart-matrix.test.mjs
           node --test --test-concurrency=1 scripts/test/kind-*.test.mjs scripts/test/minio-fixture.test.mjs scripts/test/enterprise-mcp-secrets.test.mjs scripts/test/enterprise-recovery-live.test.mjs scripts/test/joint-recovery.test.mjs scripts/test/recovery-write.test.mjs
       - name: Verify isolated Kind, whole-fleet restart and three built-in joint restores
         run: npm run verify:enterprise-recovery

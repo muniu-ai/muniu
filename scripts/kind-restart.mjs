@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { checkRestart, deploymentPodIds, requireDedicatedCluster } from './lib/kind-restart.mjs';
 
 assert.equal(process.env.MN_KIND_ISOLATED, '1');
@@ -35,7 +35,18 @@ function snapshot() {
   result.approvals = Number(sql("select count(*) from mn_v2.projections where namespace='approval'"));
   return result;
 }
+const round = process.argv[2];
+assert.match(round, /^[123]$/u);
+const subjects = ['builtin','sales'].map(mode => ({ mode, tenant: 'drill-' + randomUUID() }));
+function stateCheck(phase, { tenant, mode }, expected) {
+  const value = kube('exec', 'deployment/muniu-host', '--', 'node', 'scripts/kind-matrix-round.mjs',
+    phase, tenant, mode, ...(expected ? [expected] : []));
+  assert.match(value, /^[a-f0-9]{64}$/u);
+  if (expected) assert.equal(value, expected);
+  return value;
+}
 const initial = fleet();
+const seeded = subjects.map(subject => stateCheck('seed', subject));
 const previous = snapshot();
 for (const component of components) {
   const deployed = selector + component + ',!batch.kubernetes.io/job-name';
@@ -50,3 +61,9 @@ for (const component of components) {
 }
 checkRestart(initial, fleet(), previous, snapshot());
 process.stdout.write('E71_FLEET_RECOVERED\n');
+for (const [index, subject] of subjects.entries()) {
+  for (const [phase, task] of [['restart', 'S18'], ['rebuild', 'S19']]) {
+    stateCheck(phase, subject, seeded[index]);
+    process.stdout.write('E71_CELL ' + task + ' ' + subject.mode + ' ' + round + ' ' + seeded[index] + '\n');
+  }
+}
